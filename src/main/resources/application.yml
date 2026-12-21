@@ -1,0 +1,48 @@
+server:
+  port: ${EDA_PORT:8090}
+
+spring:
+  application:
+    name: eda
+  datasource:
+    # Default: embedded H2 (PostgreSQL compatibility mode) for zero-config local runs.
+    # For PostgreSQL, override via environment variables:
+    #   EDA_DB_URL=jdbc:postgresql://127.0.0.1:5432/eda
+    #   EDA_DB_DRIVER=org.postgresql.Driver
+    #   EDA_DB_USER=postgres  EDA_DB_PASSWORD=<password>
+    url: ${EDA_DB_URL:jdbc:h2:file:./data/eda;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH}
+    username: ${EDA_DB_USER:sa}
+    password: ${EDA_DB_PASSWORD:}
+    driver-class-name: ${EDA_DB_DRIVER:org.h2.Driver}
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/schema.sql
+      continue-on-error: false
+  jackson:
+    default-property-inclusion: non_null
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+
+eda:
+  snapshot:
+    store-dir: ${EDA_SNAPSHOT_DIR:${user.dir}/snapshots}
+    retention-days: ${EDA_RETENTION_DAYS:7}
+    drop-dir: ${EDA_DROP_DIR:${user.dir}/drop}
+  drop:
+    auto-extract: ${EDA_DROP_AUTO_EXTRACT:true}
+    data-source-id: ${EDA_DROP_DS_ID:local-drop}
+  schedule:
+    enabled: ${EDA_SCHEDULE_ENABLED:false}
+    fixed-delay: ${EDA_SCHEDULE_FIXED_DELAY:30m}
+    initial-delay: ${EDA_SCHEDULE_INITIAL_DELAY:1m}
+    data-source-id: ${EDA_SCHEDULE_DS_ID:local-drop}
+    scope: ${EDA_SCHEDULE_SCOPE:DEFAULT}
+
+logging:
+  level:
+    com.eda: info

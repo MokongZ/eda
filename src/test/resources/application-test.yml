@@ -1,0 +1,19 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:edatest;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+    hikari:
+      maximum-pool-size: 2
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/schema.sql
+
+eda:
+  snapshot:
+    store-dir: target/test-work/snapshots
+    drop-dir: target/test-work/drop
+  schedule:
+    enabled: false

@@ -1,0 +1,104 @@
+package com.eda.persistence.mybatis;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.eda.domain.enums.ExtractionStatus;
+import com.eda.domain.enums.ExtractionType;
+import com.eda.domain.enums.TriggerType;
+import com.eda.domain.model.ExtractionRun;
+import com.eda.persistence.RunRepository;
+import com.eda.persistence.entity.RunEntity;
+import com.eda.persistence.mapper.RunMapper;
+import org.springframework.stereotype.Repository;
+
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+
+@Repository
+public class MybatisRunRepository implements RunRepository {
+
+    private final RunMapper mapper;
+
+    public MybatisRunRepository(RunMapper mapper) {
+        this.mapper = mapper;
+    }
+
+    @Override
+    public void insert(ExtractionRun run) {
+        RunEntity e = toEntity(run);
+        mapper.insert(e);
+        run.id(e.getId());
+    }
+
+    @Override
+    public void update(ExtractionRun run) {
+        mapper.updateById(toEntity(run));
+    }
+
+    @Override
+    public Optional<ExtractionRun> findById(long id) {
+        return Optional.ofNullable(mapper.selectById(id)).map(this::toDomain);
+    }
+
+    @Override
+    public List<ExtractionRun> recent(int limit) {
+        int lim = Math.max(1, Math.min(limit, 200));
+        return mapper.selectList(
+                        new LambdaQueryWrapper<RunEntity>()
+                                .orderByDesc(RunEntity::getId)
+                                .last("LIMIT " + lim))
+                .stream()
+                .map(this::toDomain)
+                .toList();
+    }
+
+    private RunEntity toEntity(ExtractionRun r) {
+        RunEntity e = new RunEntity();
+        e.setId(r.id());
+        e.setDataSourceId(r.dataSourceId());
+        e.setScopeKey(r.scopeKey());
+        e.setExtractionType(r.extractionType().name());
+        e.setTriggerType(r.triggerType().name());
+        e.setSnapshotId(r.snapshotId());
+        e.setPreviousSnapshotId(r.previousSnapshotId());
+        e.setStartedAt(toOdt(r.startedAt()));
+        e.setFinishedAt(toOdt(r.finishedAt()));
+        e.setStatus(r.status().name());
+        e.setRecordsCreated(r.recordsCreated());
+        e.setRecordsUpdated(r.recordsUpdated());
+        e.setRecordsDeleted(r.recordsDeleted());
+        e.setErrorMessage(r.errorMessage());
+        return e;
+    }
+
+    private ExtractionRun toDomain(RunEntity e) {
+        ExtractionRun run =
+                new ExtractionRun(
+                        e.getDataSourceId(),
+                        e.getScopeKey(),
+                        ExtractionType.valueOf(e.getExtractionType()),
+                        TriggerType.valueOf(e.getTriggerType()));
+        run.restoreState(
+                e.getId(),
+                ExtractionStatus.valueOf(e.getStatus()),
+                toInstant(e.getStartedAt()),
+                toInstant(e.getFinishedAt()),
+                e.getSnapshotId(),
+                e.getPreviousSnapshotId(),
+                e.getRecordsCreated() == null ? 0L : e.getRecordsCreated(),
+                e.getRecordsUpdated() == null ? 0L : e.getRecordsUpdated(),
+                e.getRecordsDeleted() == null ? 0L : e.getRecordsDeleted(),
+                e.getErrorMessage());
+        return run;
+    }
+
+    private static OffsetDateTime toOdt(Instant i) {
+        return i == null ? null : i.atOffset(ZoneOffset.UTC);
+    }
+
+    private static Instant toInstant(OffsetDateTime odt) {
+        return odt == null ? null : odt.toInstant();
+    }
+}
