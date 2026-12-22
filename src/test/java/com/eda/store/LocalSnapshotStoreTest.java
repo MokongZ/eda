@@ -67,4 +67,39 @@ class LocalSnapshotStoreTest {
 
         assertThrows(SnapshotInvalidException.class, () -> store.ingest(raw, 1L, "ds", "SCOPE-A"));
     }
+
+    @Test
+    void rejectsEmptyPartialAndNonSnapshotInputs() throws Exception {
+        var store = new LocalSnapshotStore(tempDir.resolve("store"));
+        Path raw = tempDir.resolve("raw");
+        SnapshotRawWriter.write(raw, "empty", "A", List.of(), 1);
+        assertThrows(SnapshotInvalidException.class, () -> store.ingest(raw, 1, "ds", "A"));
+        SnapshotRawWriter.write(raw, "input", "A", List.of(res("c", "1", "a")), 1);
+        assertThrows(SnapshotInvalidException.class, () -> store.ingest(raw, 1, "ds", "B"));
+        var mapper = LocalSnapshotStore.defaultMapper();
+        var file = raw.resolve("metadata.json").toFile();
+        var meta = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(file);
+        for (String kind : List.of("DELTA", "EVENT", "unknown")) {
+            mapper.writeValue(file, meta.put("kind", kind));
+            assertThrows(SnapshotInvalidException.class, () -> store.ingest(raw, 1, "ds", "A"));
+        }
+        mapper.writeValue(file, meta.put("kind", "FULL").put("complete", false));
+        assertThrows(SnapshotInvalidException.class, () -> store.ingest(raw, 1, "ds", "A"));
+        mapper.writeValue(file, meta.put("complete", true));
+        Files.writeString(raw.resolve("part_1.json"), "[]");
+        assertThrows(SnapshotInvalidException.class, () -> store.ingest(raw, 1, "ds", "A"));
+    }
+
+    @Test
+    void legacyInputCannotAuthorizeInferredDeletes() throws Exception {
+        var store = new LocalSnapshotStore(tempDir.resolve("store"));
+        Path raw = tempDir.resolve("legacy");
+        SnapshotRawWriter.write(raw, "old", "A", List.of(res("c", "1", "a")), 1);
+        Files.writeString(raw.resolve("metadata.json"), """
+                {"batchId":"old","scopeKey":"A","recordCount":1,"partCount":1}
+                """);
+        store.ingest(raw, 1, "ds", "A");
+        assertTrue(store.resources("old").hasNext());
+        assertThrows(SnapshotInvalidException.class, () -> store.validateDeletions("old", "old", 1, 1));
+    }
 }

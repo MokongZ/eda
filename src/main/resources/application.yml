@@ -31,6 +31,7 @@ mybatis-plus:
 eda:
   snapshot:
     store-dir: ${EDA_SNAPSHOT_DIR:${user.dir}/snapshots}
+    max-delete-ratio: ${EDA_MAX_DELETE_RATIO:0.5}
     retention-days: ${EDA_RETENTION_DAYS:7}
     drop-dir: ${EDA_DROP_DIR:${user.dir}/drop}
   drop:

@@ -1,8 +1,16 @@
 # EDA — Engineering Data Acquisition
 
-A generic, multi-source **Engineering Data Acquisition (EDA)** engine built with Java 17 and Spring Boot 3.3.
+EDA 的目标是建设面向工程研发的低代码数据集成与关联平台，统一管控多源推拉接入、页面映射、跨系统关联和下游交付。
 
-EDA decouples external engineering tool integration from change detection and downstream delivery via an **Immutable Snapshot + Streaming Snapshot Diff** architecture. Plug in any external system (DOORS, Polarion, Teamcenter, Jira, PLM/ALM tools) by implementing a single `DataSourceConnector` SPI or pushing standard JSON snapshot bundles to `/api/drop`.
+- [平台定位与最终目标](docs/platform.md)
+- [能力规划与竞品参考](docs/capabilities.md)
+- [实施路线与验收计划](docs/roadmap.md)
+- [P0 总体设计、模拟源与验收记录](docs/p0/README.md)
+- [P0.1 设计加固与回归矩阵](docs/p0.1/README.md)
+
+## Current implementation
+
+The current Java 17 / Spring Boot 3.3 engine supports local snapshot ingestion via `/api/drop`, snapshot comparison, checkpoints and replay. Additional sources can implement `DataSourceConnector`. Delivery currently logs changes. The configuration UI and cross-system rule engine are planned.
 
 ## Architecture
 
@@ -31,7 +39,7 @@ DataSourceConnector SPI    SnapshotStore (content-addressed, SHA-256)
 
 ### Core Guarantees
 - **Content-addressed immutable snapshots**: identical snapshots are deduplicated; modified content with the same `batchId` gets a derived `batchId-<hash>` without overwriting history.
-- **Integrity gate**: `recordCount` in `metadata.json` must match actual parsed records (`422 Unprocessable Entity` otherwise).
+- **Snapshot safety**: new bundles must declare `"kind":"FULL","complete":true` in metadata. Empty snapshots, incomplete declarations, inconsistent scopes/counts and DELTA/EVENT inputs fail extraction. Legacy bundles without both fields remain readable but cannot authorize inferred deletes. The default maximum deletion ratio is 0.5 of the previous snapshot (`EDA_MAX_DELETE_RATIO`, range 0–1). A blocked run fails before change persistence and delivery. Check asynchronous run status after upload.
 - **Streaming two-pointer diff**: compares `(containerKey, externalId)` in deterministic order using canonical SHA-256 (`ContentHasher`), excluding volatile timestamps.
 - **Safe checkpointing & replay**: checkpoints only advance on `SUCCEEDED`; failed runs with an ingested snapshot can be replayed via `POST /api/extractions/{id}/replay` without re-querying the source system.
 - **Re-baselining**: deleting a historical snapshot unbinds checkpoints and re-baselines cleanly on the next run (zero false `CREATE` floods).

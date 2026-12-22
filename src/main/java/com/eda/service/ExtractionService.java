@@ -25,6 +25,7 @@ import com.eda.persistence.SnapshotCatalogRepository;
 import com.eda.store.SnapshotStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.nio.file.Path;
@@ -52,6 +53,7 @@ public class ExtractionService {
     private final DataSourceConnectorRegistry connectors;
     private final SnapshotStore store;
     private final ChangeDetector detector;
+    private final double maxDeleteRatio;
     private final DeliveryPort delivery;
     private final RunRepository runRepo;
     private final CheckpointRepository cpRepo;
@@ -67,7 +69,12 @@ public class ExtractionService {
             RunRepository runRepo,
             CheckpointRepository cpRepo,
             ChangeRepository changeRepo,
-            SnapshotCatalogRepository snapshotCatalog) {
+            SnapshotCatalogRepository snapshotCatalog,
+            @Value("${eda.snapshot.max-delete-ratio:0.5}") double maxDeleteRatio) {
+        if (!(maxDeleteRatio >= 0 && maxDeleteRatio <= 1)) {
+            throw new IllegalArgumentException("eda.snapshot.max-delete-ratio must be between 0 and 1");
+        }
+        this.maxDeleteRatio = maxDeleteRatio;
         this.connectors = connectors;
         this.store = store;
         this.detector = detector;
@@ -231,6 +238,9 @@ public class ExtractionService {
                 Iterator<com.eda.domain.model.ExternalResource> currIter =
                         store.resources(run.snapshotId());
                 stats = detector.detect(prevIter, currIter, changes::add);
+                if (stats.deleted() > 0) {
+                    store.validateDeletions(run.previousSnapshotId(), run.snapshotId(), stats.deleted(), maxDeleteRatio);
+                }
             }
 
             run.transitionTo(ExtractionStatus.DELIVERING);

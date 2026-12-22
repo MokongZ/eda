@@ -61,6 +61,20 @@ public class LocalSnapshotStore implements SnapshotStore {
     @Override
     public SnapshotMeta ingest(Path rawDir, long runId, String dataSourceId, String scopeKey) {
         Metadata md = readMetadata(rawDir);
+        if (!scopeKey.equals(md.scopeKey())) {
+            throw new SnapshotInvalidException("snapshot scope mismatch");
+        }
+        if (md.recordCount() == 0) {
+            throw new SnapshotInvalidException("empty snapshot requires review");
+        }
+        try (Stream<Path> files = Files.list(rawDir)) {
+            long parts = files.filter(p -> p.getFileName().toString().matches("part_[0-9]+[.]json")).count();
+            if (parts != md.partCount()) {
+                throw new SnapshotInvalidException("partCount mismatch");
+            }
+        } catch (IOException e) {
+            throw new SnapshotInvalidException("cannot enumerate parts", e);
+        }
         long totalResources = 0;
         long totalRelations = 0;
         for (int i = 0; i < md.partCount(); i++) {
@@ -141,13 +155,36 @@ public class LocalSnapshotStore implements SnapshotStore {
         }
     }
 
+    @Override
+    public void validateDeletions(String previousId, String currentId, long deleted, double maxRatio) {
+        Metadata before = readMetadata(location(previousId));
+        Metadata after = readMetadata(location(currentId));
+        if (!after.complete() || !before.scopeKey().equals(after.scopeKey())
+                || after.recordCount() == 0 || before.recordCount() == 0
+                || !(maxRatio >= 0 && maxRatio <= 1) || deleted > before.recordCount() * maxRatio) {
+            throw new SnapshotInvalidException("inferred deletions require review: " + deleted);
+        }
+    }
+
     private Metadata readMetadata(Path dir) {
         Path mdPath = dir.resolve(METADATA);
         if (!Files.isRegularFile(mdPath)) {
             throw new SnapshotInvalidException("missing metadata.json in " + dir);
         }
         try {
-            Metadata md = mapper.readValue(mdPath.toFile(), Metadata.class);
+            var tree = mapper.readTree(mdPath.toFile());
+            if (tree == null || !tree.isObject() || !tree.path("scopeKey").isTextual()
+                    || tree.path("scopeKey").asText().isBlank()
+                    || !tree.path("recordCount").isIntegralNumber() || !tree.path("partCount").isIntegralNumber()) {
+                throw new SnapshotInvalidException("invalid snapshot metadata");
+            }
+            // Legacy bundles remain readable, but cannot authorize inferred deletions.
+            if ((tree.has("kind") || tree.has("complete"))
+                    && (!"FULL".equals(tree.path("kind").asText()) || !tree.path("complete").isBoolean()
+                    || !tree.path("complete").booleanValue())) {
+                throw new SnapshotInvalidException("only complete FULL snapshots are accepted");
+            }
+            Metadata md = mapper.treeToValue(tree, Metadata.class);
             if (md.batchId() == null || md.batchId().isBlank()) {
                 throw new SnapshotInvalidException("metadata.batchId must not be blank");
             }
@@ -257,5 +294,6 @@ public class LocalSnapshotStore implements SnapshotStore {
         }
     }
 
-    public record Metadata(String batchId, String scopeKey, long recordCount, int partCount) {}
+    public record Metadata(
+            String batchId, String scopeKey, long recordCount, int partCount, String kind, boolean complete) {}
 }

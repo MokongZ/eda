@@ -104,4 +104,25 @@ class ExtractionServiceTest {
         assertEquals(ExtractionType.FULL, run3.extractionType());
         assertEquals(1, run3.recordsCreated());
     }
+
+    @Test
+    void excessiveDeletionCannotPublishOrAdvanceBaseline() throws Exception {
+        String scope = "guard-" + UUID.randomUUID();
+        Path dir = Path.of(snapshotProperties.dropDir(), "snapshot_" + scope);
+        var request = new ExtractionRequest(LocalDropConnector.DEFAULT_DATA_SOURCE_ID,
+                new ExtractionScope(scope), ExtractionType.INCREMENTAL, TriggerType.MANUAL);
+        var rows = List.of(res("c", "1", "x"), res("c", "2", "x"), res("c", "3", "x"));
+        SnapshotRawWriter.write(dir, scope + "-a", scope, rows, 10);
+        var baseline = extractionService.execute(request);
+        assertEquals(ExtractionStatus.SUCCEEDED, baseline.status());
+        SnapshotRawWriter.write(dir, scope + "-b", scope, rows.subList(0, 1), 10);
+        var blocked = extractionService.execute(request);
+        assertEquals(ExtractionStatus.FAILED, blocked.status());
+        assertEquals(List.of(), extractionService.changesOf(blocked.id()));
+        SnapshotRawWriter.write(dir, scope + "-c", scope, rows.subList(0, 2), 10);
+        var recovered = extractionService.execute(request);
+        assertEquals(ExtractionStatus.SUCCEEDED, recovered.status());
+        assertEquals(baseline.snapshotId(), recovered.previousSnapshotId());
+        assertEquals(1, recovered.recordsDeleted());
+    }
 }
