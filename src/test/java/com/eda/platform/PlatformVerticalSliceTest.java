@@ -249,4 +249,74 @@ class PlatformVerticalSliceTest {
         assertEquals(100, service.listEntities("Q", "REQUIREMENT").size());
         assertEquals(0, service.listIssues("Q").stream().filter(i -> "OPEN".equals(i.status())).count());
     }
+
+    @Test
+    void scenario5_ruleDraftPreviewPublishRollback_and_dynamicMappingDict() throws Exception {
+        String proj = "M" + UUID.randomUUID().toString().substring(0, 4);
+        String taskKey = "tasks-" + proj;
+        service.createInstance(new PlatformModels.CreateInstanceReq(taskKey, proj, "HTTP_PUSH", simBaseUrl, "main", "Task"));
+
+        // 1. Static validation rejects duplicate target field
+        String badMap = """
+                {"targetType":"TASK","fields":[
+                  {"from":"id","to":"externalId","type":"string","required":true,"trim":false,"dictionary":{}},
+                  {"from":"code","to":"externalId","type":"string","required":true,"trim":false,"dictionary":{}}
+                ]}""";
+        assertThrows(
+                RuntimeException.class,
+                () -> service.saveRuleDraft(new PlatformModels.SaveRuleDraftReq(proj, "MAPPING", "task-map", badMap, "bad")));
+
+        // 2. Preview custom dictionary mapping (open->PENDING, in_progress->DOING, closed->DONE) without persisting
+        String customMap = """
+                {"targetType":"TASK","fields":[
+                  {"from":"id","to":"externalId","type":"string","required":true,"trim":false,"dictionary":{}},
+                  {"from":"project","to":"project","type":"string","required":true,"trim":false,"dictionary":{}},
+                  {"from":"reqRef","to":"reqRef","type":"string","required":false,"trim":true,"dictionary":{}},
+                  {"from":"state","to":"status","type":"string","required":true,"trim":true,"dictionary":{"open":"PENDING","in_progress":"DOING","closed":"DONE"}}
+                ]}""";
+        var preview =
+                service.previewMapping(
+                        new PlatformModels.PreviewMappingReq(
+                                customMap,
+                                "{\"id\":\"T9\",\"project\":\"" + proj + "\",\"reqRef\":\" R2 \",\"state\":\"in_progress\"}"));
+        assertTrue(preview.valid());
+        assertTrue(preview.samples().get(0).ok());
+        assertEquals("DOING", preview.samples().get(0).mapped().get("status"));
+
+        // Save draft -> publish v2 -> push event using new dictionary value
+        var mapDraft = service.saveRuleDraft(new PlatformModels.SaveRuleDraftReq(proj, "MAPPING", "task-map", customMap, "add DOING"));
+        assertEquals("v2", mapDraft.versionLabel());
+        assertEquals("DRAFT", mapDraft.status());
+        var mapPub = service.publishRule(mapDraft.id(), new PlatformModels.PublishRuleReq("tester", "release v2"));
+        assertTrue(mapPub.active());
+
+        JsonNode ev = json("{\"eventId\":\"em1\",\"revision\":1,\"task\":{\"id\":\"T9\",\"project\":\"" + proj + "\",\"reqRef\":\" R2 \",\"state\":\"in_progress\"}}");
+        PushResult pushed = service.pushEvents(proj, taskKey, List.of(ev));
+        assertEquals("APPLIED", pushed.events().get(0).outcome());
+        long taskId = pushed.events().get(0).entityId();
+        assertEquals("DOING", service.listEntities(proj, "TASK").get(0).status());
+
+        // 3. Scenario 5: relation rule v2 excludes R2, auto link drops, then rollback to v1 creates immutable v3
+        String relV2 = """
+                {"fromType":"REQUIREMENT","toType":"TASK","relationType":"IMPLEMENTED_BY",
+                 "cardinality":"1:N","matchFromField":"code","matchToField":"reqRef","excludeMatchValues":["R2"]}""";
+        var reqKey = "req-" + proj;
+        service.createInstance(new PlatformModels.CreateInstanceReq(reqKey, proj, "REST_PULL", simBaseUrl, "main", "Requirement"));
+        // Seed one matching requirement directly via push/pull using existing project isolation -> use repo rule on A
+        var relDraft = service.saveRuleDraft(new PlatformModels.SaveRuleDraftReq(proj, "RELATION", "req-by-task", relV2, "exclude R2"));
+        assertEquals("v2", relDraft.versionLabel());
+        var relPreview = service.previewRelation(new PlatformModels.PreviewRelationReq(proj, relV2));
+        assertEquals("UNMATCHED", relPreview.stream().filter(g -> g.toEntityId().equals(taskId)).findFirst().orElseThrow().linkState());
+        var relPub = service.publishRule(relDraft.id(), new PlatformModels.PublishRuleReq("tester", "exclude R2"));
+        assertTrue(relPub.active());
+
+        var rolled = service.rollbackRule(proj, "RELATION", "req-by-task", "v1", "tester");
+        assertEquals("v3", rolled.versionLabel());
+        assertEquals("v1", rolled.basedOnVersion());
+        assertTrue(rolled.active());
+
+        var history = service.listRuleDefs(proj, "RELATION", "req-by-task");
+        assertEquals(3, history.size());
+        assertEquals(List.of("v3", "v2", "v1"), history.stream().map(PlatformModels.RuleDefinition::versionLabel).toList());
+    }
 }

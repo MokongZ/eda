@@ -55,6 +55,7 @@
   <button onclick="showTab('entities', this)">2. 实体与质量隔离</button>
   <button onclick="showTab('links', this)">3. 关联与人工裁决</button>
   <button onclick="showTab('trace', this)">4. 双向追溯</button>
+  <button onclick="showTab('rules', this)">5. 低代码规则配置</button>
 </nav>
 
 <main>
@@ -121,6 +122,39 @@
       <div id="traceView" class="muted">请在「实体与质量隔离」或「关联与人工裁决」中点击任一实体查看追溯详情。</div>
     </div>
   </section>
+
+  <!-- Tab 5: 低代码规则配置 -->
+  <section id="tab-rules" class="hidden">
+    <div class="grid2">
+      <div class="card">
+        <h2>规则版本历史（不可变版本 · 回滚新增发布记录）</h2>
+        <div id="rulesTable"></div>
+      </div>
+      <div class="card">
+        <h2>草稿编辑 / 固定输入预览 / 发布</h2>
+        <div class="actions">
+          <label>选择规则：</label>
+          <select id="ruleSelect" style="background:#fff;color:#111827;border-color:var(--line);" onchange="loadSelectedRule()">
+            <option value="MAPPING|req-map">MAPPING · req-map（需求字段映射）</option>
+            <option value="MAPPING|task-map">MAPPING · task-map（任务字段映射）</option>
+            <option value="RELATION|req-by-task">RELATION · req-by-task（需求由任务实现）</option>
+          </select>
+        </div>
+        <div class="muted" style="margin-bottom:4px;">规则定义（JSON）：</div>
+        <textarea id="ruleBody" rows="9" style="width:100%;font-family:monospace;padding:8px;border:1px solid var(--line);border-radius:6px;"></textarea>
+        <div id="sampleBox" style="margin-top:8px;">
+          <div class="muted" style="margin-bottom:4px;">预览样例 JSON（映射预览专用，不写正式表）：</div>
+          <textarea id="ruleSample" rows="3" style="width:100%;font-family:monospace;padding:8px;border:1px solid var(--line);border-radius:6px;"></textarea>
+        </div>
+        <div class="actions" style="margin-top:10px;">
+          <button class="btn" onclick="previewCurrentRule()">预览</button>
+          <button class="btn primary" onclick="saveCurrentDraft()">保存草稿</button>
+          <button class="btn primary" onclick="publishCurrentDraft()">发布草稿并重算</button>
+        </div>
+        <div id="rulePreviewOut" class="muted"></div>
+      </div>
+    </div>
+  </section>
 </main>
 <div id="toast" class="toast"></div>
 
@@ -141,10 +175,11 @@ function toast(msg) {
 }
 
 function showTab(name, btn) {
-  ['ingest','entities','links','trace'].forEach(t =>
+  ['ingest','entities','links','trace','rules'].forEach(t =>
     document.getElementById('tab-'+t).classList.toggle('hidden', t !== name));
   document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
   btn.classList.add('active');
+  if (name === 'rules') refreshRules();
 }
 
 async function api(url, opts={}) {
@@ -159,6 +194,19 @@ async function pull(path) {
     const res = await api(`/api/v1/instances/req/pull?project=A&path=${encodeURIComponent(path)}`, { method:'POST' });
     toast(`拉取 ${path} → ${res.status}（有效 ${res.validCount}，隔离 ${res.issueCount}${res.errorMessage ? '，错误：'+res.errorMessage : ''}）`);
     refreshAll();
+  } catch (e) { toast('发布失败：' + e.message); }
+}
+
+async function rollbackTo(kind, ruleKey, targetVersion) {
+  try {
+    const res = await api(`/api/v1/rules/rollback?project=${proj()}&kind=${kind}&ruleKey=${ruleKey}&targetVersion=${targetVersion}`, { method:'POST' });
+    toast(`已回滚为新版本 ${res.versionLabel}（基于 ${targetVersion}）`);
+    refreshRules();
+    refreshAll();
+  } catch (e) { toast('回滚失败：' + e.message); }
+}
+
+refreshAll();
   } catch (e) { toast('失败：' + e.message); }
 }
 
@@ -171,6 +219,19 @@ async function pushFixture(key) {
     const r0 = res.events[0];
     toast(`推送 ${key} → ${r0.outcome}（${r0.message}）`);
     refreshAll();
+  } catch (e) { toast('发布失败：' + e.message); }
+}
+
+async function rollbackTo(kind, ruleKey, targetVersion) {
+  try {
+    const res = await api(`/api/v1/rules/rollback?project=${proj()}&kind=${kind}&ruleKey=${ruleKey}&targetVersion=${targetVersion}`, { method:'POST' });
+    toast(`已回滚为新版本 ${res.versionLabel}（基于 ${targetVersion}）`);
+    refreshRules();
+    refreshAll();
+  } catch (e) { toast('回滚失败：' + e.message); }
+}
+
+refreshAll();
   } catch (e) { toast('失败：' + e.message); }
 }
 
@@ -178,6 +239,19 @@ async function recompute() {
   await api(`/api/v1/relations/recompute?project=${proj()}`, { method:'POST' });
   toast('已重算关系');
   refreshAll();
+  } catch (e) { toast('发布失败：' + e.message); }
+}
+
+async function rollbackTo(kind, ruleKey, targetVersion) {
+  try {
+    const res = await api(`/api/v1/rules/rollback?project=${proj()}&kind=${kind}&ruleKey=${ruleKey}&targetVersion=${targetVersion}`, { method:'POST' });
+    toast(`已回滚为新版本 ${res.versionLabel}（基于 ${targetVersion}）`);
+    refreshRules();
+    refreshAll();
+  } catch (e) { toast('回滚失败：' + e.message); }
+}
+
+refreshAll();
 }
 
 async function decide(toId, fromId, decision) {
@@ -188,6 +262,19 @@ async function decide(toId, fromId, decision) {
     });
     toast(`已执行 ${decision}`);
     refreshAll();
+  } catch (e) { toast('发布失败：' + e.message); }
+}
+
+async function rollbackTo(kind, ruleKey, targetVersion) {
+  try {
+    const res = await api(`/api/v1/rules/rollback?project=${proj()}&kind=${kind}&ruleKey=${ruleKey}&targetVersion=${targetVersion}`, { method:'POST' });
+    toast(`已回滚为新版本 ${res.versionLabel}（基于 ${targetVersion}）`);
+    refreshRules();
+    refreshAll();
+  } catch (e) { toast('回滚失败：' + e.message); }
+}
+
+refreshAll();
   } catch (e) { toast('裁决失败：' + e.message); }
 }
 
@@ -195,6 +282,19 @@ async function revoke(id) {
   await api(`/api/v1/relations/decisions/${id}`, { method:'DELETE' });
   toast('已撤销裁决');
   refreshAll();
+  } catch (e) { toast('发布失败：' + e.message); }
+}
+
+async function rollbackTo(kind, ruleKey, targetVersion) {
+  try {
+    const res = await api(`/api/v1/rules/rollback?project=${proj()}&kind=${kind}&ruleKey=${ruleKey}&targetVersion=${targetVersion}`, { method:'POST' });
+    toast(`已回滚为新版本 ${res.versionLabel}（基于 ${targetVersion}）`);
+    refreshRules();
+    refreshAll();
+  } catch (e) { toast('回滚失败：' + e.message); }
+}
+
+refreshAll();
 }
 
 async function loadTrace(entityId) {
@@ -287,6 +387,101 @@ async function refreshAll() {
     : '<p class="muted">暂无任务实体</p>';
 
   document.getElementById('relationsTable').innerHTML = renderRelations(relations);
+}
+
+let _allRules = [];
+let _latestDraftId = null;
+
+async function refreshRules() {
+  _allRules = await api(`/api/v1/rules?project=${proj()}`);
+  document.getElementById('rulesTable').innerHTML = _allRules.length
+    ? `<table><tr><th>类型 / 键</th><th>版本</th><th>状态</th><th>来源</th><th>操作</th></tr>` +
+      _allRules.map(r => `<tr>
+        <td>${r.kind} · ${r.ruleKey}</td>
+        <td>${r.versionLabel}${r.basedOnVersion ? `<div class="muted">基于 ${r.basedOnVersion}</div>` : ''}</td>
+        <td><span class="tag ${r.active ? 'ok' : (r.status === 'DRAFT' ? 'DUPLICATE' : 'STALE')}">${r.active ? '生效中' : (r.status === 'DRAFT' ? '草稿' : '历史')}</span></td>
+        <td class="muted">${escapeHtml(r.note || r.publishedBy || '-')}</td>
+        <td>
+          ${r.status === 'DRAFT' ? `<button class="btn primary" onclick="publishById(${r.id})">发布</button>` : ''}
+          ${r.status === 'PUBLISHED' && !r.active ? `<button class="btn warn" onclick="rollbackTo('${r.kind}','${r.ruleKey}','${r.versionLabel}')">回滚至此</button>` : ''}
+        </td>
+      </tr>`).join('') + `</table>`
+    : '<p class="muted">暂无规则</p>';
+  loadSelectedRule();
+}
+
+function loadSelectedRule() {
+  const [kind, ruleKey] = document.getElementById('ruleSelect').value.split('|');
+  const matching = _allRules.filter(r => r.kind === kind && r.ruleKey === ruleKey);
+  const target = matching.find(r => r.status === 'DRAFT') || matching.find(r => r.active) || matching[0];
+  _latestDraftId = matching.find(r => r.status === 'DRAFT')?.id ?? null;
+  if (target) {
+    try { document.getElementById('ruleBody').value = JSON.stringify(JSON.parse(target.bodyJson), null, 2); }
+    catch { document.getElementById('ruleBody').value = target.bodyJson; }
+  }
+  document.getElementById('sampleBox').style.display = kind === 'MAPPING' ? 'block' : 'none';
+  if (kind === 'MAPPING' && !document.getElementById('ruleSample').value.trim()) {
+    document.getElementById('ruleSample').value = ruleKey === 'req-map'
+      ? JSON.stringify([{id:"1",project:"A",code:" R1 ",title:"Brake"},{id:"7",project:"A",code:"R7",title:123}], null, 2)
+      : JSON.stringify([{id:"T1",project:"A",reqRef:" R1 ",state:"open"}], null, 2);
+  }
+}
+
+async function saveCurrentDraft() {
+  const [kind, ruleKey] = document.getElementById('ruleSelect').value.split('|');
+  try {
+    const saved = await api('/api/v1/rules/drafts', {
+      method: 'POST',
+      body: JSON.stringify({ projectCode: proj(), kind, ruleKey, bodyJson: document.getElementById('ruleBody').value, note: '页面保存草稿' })
+    });
+    _latestDraftId = saved.id;
+    toast(`已保存草稿 ${saved.ruleKey}@${saved.versionLabel}`);
+    refreshRules();
+  } catch (e) { toast('保存失败：' + e.message); }
+}
+
+async function previewCurrentRule() {
+  const [kind] = document.getElementById('ruleSelect').value.split('|');
+  try {
+    if (kind === 'MAPPING') {
+      const res = await api('/api/v1/rules/preview-mapping', {
+        method: 'POST',
+        body: JSON.stringify({ bodyJson: document.getElementById('ruleBody').value, sampleJson: document.getElementById('ruleSample').value })
+      });
+      document.getElementById('rulePreviewOut').innerHTML = `<pre>${escapeHtml(JSON.stringify(res, null, 2))}</pre>`;
+    } else {
+      const res = await api('/api/v1/rules/preview-relation', {
+        method: 'POST',
+        body: JSON.stringify({ projectCode: proj(), bodyJson: document.getElementById('ruleBody').value })
+      });
+      document.getElementById('rulePreviewOut').innerHTML = `<pre>${escapeHtml(JSON.stringify(res, null, 2))}</pre>`;
+    }
+  } catch (e) { toast('预览失败：' + e.message); }
+}
+
+async function publishCurrentDraft() {
+  if (!_latestDraftId) await saveCurrentDraft();
+  if (_latestDraftId) await publishById(_latestDraftId);
+}
+
+async function publishById(id) {
+  try {
+    const pub = await api(`/api/v1/rules/${id}/publish`, {
+      method: 'POST', body: JSON.stringify({ actor:'operator', note:'页面发布' })
+    });
+    toast(`已发布 ${pub.ruleKey}@${pub.versionLabel}`);
+    refreshRules();
+    refreshAll();
+  } catch (e) { toast('发布失败：' + e.message); }
+}
+
+async function rollbackTo(kind, ruleKey, targetVersion) {
+  try {
+    const res = await api(`/api/v1/rules/rollback?project=${proj()}&kind=${kind}&ruleKey=${ruleKey}&targetVersion=${targetVersion}`, { method:'POST' });
+    toast(`已回滚为新版本 ${res.versionLabel}（基于 ${targetVersion}）`);
+    refreshRules();
+    refreshAll();
+  } catch (e) { toast('回滚失败：' + e.message); }
 }
 
 refreshAll();

@@ -261,3 +261,30 @@ CREATE TABLE IF NOT EXISTS eda_relation_decision
 );
 CREATE INDEX IF NOT EXISTS idx_eda_decision_to
     ON eda_relation_decision (project_code, to_entity_id, active);
+
+
+-- ============================================================================
+-- Low-code versioned rule definitions (DRAFT -> PUBLISHED -> rollback via new version)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS eda_rule_definition
+(
+    id               BIGSERIAL PRIMARY KEY,
+    project_code     VARCHAR(128) NOT NULL,
+    kind             VARCHAR(32)  NOT NULL, -- MAPPING / RELATION
+    rule_key         VARCHAR(128) NOT NULL, -- req-map / task-map / req-by-task
+    version_no       INT          NOT NULL,
+    version_label    VARCHAR(32)  NOT NULL, -- v1 / v2 / v3 ...
+    status           VARCHAR(16)  NOT NULL, -- DRAFT / PUBLISHED
+    active           BOOLEAN      NOT NULL DEFAULT FALSE,
+    body_json        TEXT         NOT NULL,
+    digest           CHAR(64)     NOT NULL,
+    based_on_version VARCHAR(32),
+    published_by     VARCHAR(128),
+    note             TEXT,
+    created_at       TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
+    published_at     TIMESTAMP WITH TIME ZONE,
+    CONSTRAINT uk_eda_rule_def UNIQUE (project_code, kind, rule_key, version_no)
+);
+CREATE INDEX IF NOT EXISTS idx_eda_rule_def_active
+    ON eda_rule_definition (project_code, kind, rule_key, active);

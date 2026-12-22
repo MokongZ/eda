@@ -205,4 +205,36 @@ public final class PlatformModels {
             return new MappingResult(false, null, fieldPath, expectedType, actualValue, reason);
         }
     }
+
+    public record RuleDefinition(
+            Long id,
+            String projectCode,
+            String kind, // MAPPING / RELATION
+            String ruleKey, // req-map / task-map / req-by-task
+            int versionNo,
+            String versionLabel,
+            String status, // DRAFT / PUBLISHED
+            boolean active,
+            String bodyJson,
+            String digest,
+            String basedOnVersion,
+            String publishedBy,
+            String note,
+            Instant createdAt,
+            Instant publishedAt) {}
+
+    public record SaveRuleDraftReq(
+            String projectCode,
+            String kind,
+            String ruleKey,
+            String bodyJson,
+            String note) {}
+
+    public record PublishRuleReq(String actor, String note) {}
+
+    public record PreviewMappingReq(String bodyJson, String sampleJson) {}
+
+    public record PreviewMappingResp(boolean valid, String error, List<MappingResult> samples) {}
+
+    public record PreviewRelationReq(String projectCode, String bodyJson) {}
 }

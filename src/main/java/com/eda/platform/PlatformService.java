@@ -1,6 +1,8 @@
 package com.eda.platform;
 
 import com.eda.exception.EdaException;
+import com.eda.platform.DynamicRuleEngine.MappingDef;
+import com.eda.platform.DynamicRuleEngine.RelationDef;
 import com.eda.platform.PlatformModels.Batch;
 import com.eda.platform.PlatformModels.CandidateGroup;
 import com.eda.platform.PlatformModels.CandidateOption;
@@ -11,12 +13,17 @@ import com.eda.platform.PlatformModels.Entity;
 import com.eda.platform.PlatformModels.EventResult;
 import com.eda.platform.PlatformModels.Instance;
 import com.eda.platform.PlatformModels.MappingResult;
+import com.eda.platform.PlatformModels.PreviewMappingReq;
+import com.eda.platform.PlatformModels.PreviewMappingResp;
+import com.eda.platform.PlatformModels.PreviewRelationReq;
+import com.eda.platform.PlatformModels.PublishRuleReq;
 import com.eda.platform.PlatformModels.PullResult;
 import com.eda.platform.PlatformModels.PushResult;
 import com.eda.platform.PlatformModels.QualityIssue;
 import com.eda.platform.PlatformModels.Receipt;
-import com.eda.platform.PlatformModels.RelationRule;
 import com.eda.platform.PlatformModels.RelationView;
+import com.eda.platform.PlatformModels.RuleDefinition;
+import com.eda.platform.PlatformModels.SaveRuleDraftReq;
 import com.eda.platform.PlatformModels.TraceView;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PostConstruct;
@@ -75,6 +82,168 @@ public class PlatformService {
         ensureSeedInstance("tasks", "A", "HTTP_PUSH", defaultTaskUrl, "main", "Task");
         repo.ensureDefaultRule("A");
         repo.ensureDefaultRule("B");
+        ensureDefaultRuleDefs("A");
+        ensureDefaultRuleDefs("B");
+    }
+
+    public void ensureDefaultRuleDefs(String projectCode) {
+        if (repo.findActiveRuleDef(projectCode, "MAPPING", "req-map").isEmpty()) {
+            String body = CanonicalJson.canonicalize(DynamicRuleEngine.DEFAULT_REQ_MAPPING);
+            repo.insertRuleDef(
+                    projectCode, "MAPPING", "req-map", 1, "v1", "PUBLISHED", true,
+                    body, CanonicalJson.sha256(body), null, "system", "默认需求字段映射");
+        }
+        if (repo.findActiveRuleDef(projectCode, "MAPPING", "task-map").isEmpty()) {
+            String body = CanonicalJson.canonicalize(DynamicRuleEngine.DEFAULT_TASK_MAPPING);
+            repo.insertRuleDef(
+                    projectCode, "MAPPING", "task-map", 1, "v1", "PUBLISHED", true,
+                    body, CanonicalJson.sha256(body), null, "system", "默认任务字段映射");
+        }
+        if (repo.findActiveRuleDef(projectCode, "RELATION", "req-by-task").isEmpty()) {
+            String body = CanonicalJson.canonicalize(DynamicRuleEngine.DEFAULT_RELATION_DEF);
+            repo.insertRuleDef(
+                    projectCode, "RELATION", "req-by-task", 1, "v1", "PUBLISHED", true,
+                    body, CanonicalJson.sha256(body), null, "system", "默认关联规则：需求由任务实现");
+        }
+    }
+
+    private MappingDef activeMappingDef(String projectCode, String ruleKey) {
+        ensureDefaultRuleDefs(projectCode);
+        RuleDefinition def =
+                repo.findActiveRuleDef(projectCode, "MAPPING", ruleKey)
+                        .orElseThrow(() -> new EdaException("no active mapping rule: " + ruleKey));
+        return DynamicRuleEngine.parseMapping(def.bodyJson());
+    }
+
+    private RuleDefinition activeRelationRuleDef(String projectCode) {
+        ensureDefaultRuleDefs(projectCode);
+        return repo.findActiveRuleDef(projectCode, "RELATION", "req-by-task")
+                .orElseThrow(() -> new EdaException("no active relation rule: req-by-task"));
+    }
+
+    // ---- Low-code Rule Lifecycle (Draft -> Preview -> Publish -> Rollback) ----
+
+    public List<RuleDefinition> listRuleDefs(String projectCode, String kind, String ruleKey) {
+        ensureDefaultRuleDefs(projectCode);
+        return repo.listRuleDefs(projectCode, kind, ruleKey);
+    }
+
+    @Transactional
+    public RuleDefinition saveRuleDraft(SaveRuleDraftReq req) {
+        if (isBlank(req.projectCode()) || isBlank(req.kind()) || isBlank(req.ruleKey()) || isBlank(req.bodyJson())) {
+            throw new IllegalArgumentException("projectCode, kind, ruleKey, bodyJson are required");
+        }
+        String kind = req.kind().trim().toUpperCase();
+        String canonicalBody;
+        if ("MAPPING".equals(kind)) {
+            canonicalBody = CanonicalJson.canonicalize(DynamicRuleEngine.parseMapping(req.bodyJson()));
+        } else if ("RELATION".equals(kind)) {
+            canonicalBody = CanonicalJson.canonicalize(DynamicRuleEngine.parseRelation(req.bodyJson()));
+        } else {
+            throw new IllegalArgumentException("unsupported rule kind: " + kind);
+        }
+        String digest = CanonicalJson.sha256(canonicalBody);
+        ensureDefaultRuleDefs(req.projectCode());
+        List<RuleDefinition> existing = repo.listRuleDefs(req.projectCode(), kind, req.ruleKey());
+        Optional<RuleDefinition> draft =
+                existing.stream().filter(d -> "DRAFT".equals(d.status())).findFirst();
+        if (draft.isPresent()) {
+            repo.updateDraftRuleDef(draft.get().id(), canonicalBody, digest, req.note());
+            return repo.findRuleDefById(draft.get().id()).orElseThrow();
+        }
+        int nextNo = repo.nextRuleVersionNo(req.projectCode(), kind, req.ruleKey());
+        long id =
+                repo.insertRuleDef(
+                        req.projectCode(),
+                        kind,
+                        req.ruleKey(),
+                        nextNo,
+                        "v" + nextNo,
+                        "DRAFT",
+                        false,
+                        canonicalBody,
+                        digest,
+                        null,
+                        null,
+                        req.note());
+        return repo.findRuleDefById(id).orElseThrow();
+    }
+
+    public PreviewMappingResp previewMapping(PreviewMappingReq req) {
+        try {
+            MappingDef def = DynamicRuleEngine.parseMapping(req.bodyJson());
+            JsonNode sampleNode = CanonicalJson.mapper().readTree(req.sampleJson());
+            List<MappingResult> results = new ArrayList<>();
+            if (sampleNode.isArray()) {
+                for (JsonNode row : sampleNode) {
+                    results.add(DynamicRuleEngine.evalMapping(def, row));
+                }
+            } else {
+                results.add(DynamicRuleEngine.evalMapping(def, sampleNode));
+            }
+            return new PreviewMappingResp(true, null, results);
+        } catch (Exception e) {
+            return new PreviewMappingResp(false, e.getMessage(), List.of());
+        }
+    }
+
+    public List<CandidateGroup> previewRelation(PreviewRelationReq req) {
+        RelationDef def = DynamicRuleEngine.parseRelation(req.bodyJson());
+        return evaluateRelations(req.projectCode(), "preview", "draft", def, false);
+    }
+
+    @Transactional
+    public RuleDefinition publishRule(long ruleDefId, PublishRuleReq req) {
+        RuleDefinition def =
+                repo.findRuleDefById(ruleDefId)
+                        .orElseThrow(() -> new EdaException("rule definition not found: " + ruleDefId));
+        if ("MAPPING".equals(def.kind())) {
+            DynamicRuleEngine.parseMapping(def.bodyJson());
+        } else {
+            DynamicRuleEngine.parseRelation(def.bodyJson());
+        }
+        String actor = (req == null || isBlank(req.actor())) ? "operator" : req.actor().trim();
+        String note = req == null ? null : req.note();
+        repo.activateRuleDef(def.projectCode(), def.kind(), def.ruleKey(), def.id(), actor, note);
+        if ("RELATION".equals(def.kind())) {
+            recomputeRelations(def.projectCode());
+        }
+        return repo.findRuleDefById(def.id()).orElseThrow();
+    }
+
+    /**
+     * Rollback creates a NEW immutable PUBLISHED version pointing to the target historical body
+     * (never mutating past versions or rewriting history).
+     */
+    @Transactional
+    public RuleDefinition rollbackRule(
+            String projectCode, String kind, String ruleKey, String targetVersion, String actor) {
+        RuleDefinition target =
+                repo.findRuleDefByVersion(projectCode, kind.toUpperCase(), ruleKey, targetVersion)
+                        .orElseThrow(
+                                () -> new EdaException("target version not found: " + targetVersion));
+        int nextNo = repo.nextRuleVersionNo(projectCode, target.kind(), target.ruleKey());
+        String newLabel = "v" + nextNo;
+        String who = isBlank(actor) ? "operator" : actor.trim();
+        long id =
+                repo.insertRuleDef(
+                        projectCode,
+                        target.kind(),
+                        target.ruleKey(),
+                        nextNo,
+                        newLabel,
+                        "DRAFT",
+                        false,
+                        target.bodyJson(),
+                        target.digest(),
+                        target.versionLabel(),
+                        who,
+                        "Rollback to " + target.versionLabel());
+        repo.activateRuleDef(projectCode, target.kind(), target.ruleKey(), id, who, "Rollback to " + target.versionLabel());
+        if ("RELATION".equals(target.kind())) {
+            recomputeRelations(projectCode);
+        }
+        return repo.findRuleDefById(id).orElseThrow();
     }
 
     private void ensureSeedInstance(
@@ -98,6 +267,7 @@ public class PlatformService {
             throw new EdaException("instance already exists: " + req.projectCode() + "/" + req.instanceKey());
         }
         repo.ensureDefaultRule(req.projectCode());
+        ensureDefaultRuleDefs(req.projectCode());
         return repo.createInstance(req);
     }
 
@@ -228,10 +398,10 @@ public class PlatformService {
             String externalId = row.path("id").asText("#" + (i + 1));
             String rawJson = CanonicalJson.canonicalize(row);
 
-            // Multi-project isolation: for requirements pulled via shared demo source,
-            // partition by row.project only when explicitly authorized; default keeps rows in their project.
+            // Multi-project isolation: partition by row.project, mapped via active req-map rule.
             String targetProject = isBlank(rowProject) ? inst.projectCode() : rowProject;
-            MappingResult mapped = SimpleMapper.mapRequirement(row);
+            MappingDef reqMapping = activeMappingDef(targetProject, "req-map");
+            MappingResult mapped = DynamicRuleEngine.evalMapping(reqMapping, row);
             if (!mapped.ok()) {
                 repo.insertIssue(
                         targetProject,
@@ -377,7 +547,8 @@ public class PlatformService {
             return new EventResult(eventId, "CONFLICT", "same eventId with different payload", r.id(), null);
         }
 
-        MappingResult mapped = SimpleMapper.mapTask(taskNode);
+        MappingDef taskMapping = activeMappingDef(inst.projectCode(), "task-map");
+        MappingResult mapped = DynamicRuleEngine.evalMapping(taskMapping, taskNode);
         String rawJson = CanonicalJson.canonicalize(event);
         String externalId = taskNode.path("id").asText("unknown");
         if (!mapped.ok()) {
@@ -490,27 +661,28 @@ public class PlatformService {
 
     @Transactional
     public List<CandidateGroup> recomputeRelations(String projectCode) {
-        repo.ensureDefaultRule(projectCode);
-        List<RelationRule> rules = repo.listActiveRules(projectCode);
-        if (rules.isEmpty()) {
-            return List.of();
-        }
-        RelationRule rule = rules.get(0);
+        RuleDefinition ruleDef = activeRelationRuleDef(projectCode);
+        RelationDef rel = DynamicRuleEngine.parseRelation(ruleDef.bodyJson());
+        return evaluateRelations(projectCode, ruleDef.ruleKey(), ruleDef.versionLabel(), rel, true);
+    }
 
+    private List<CandidateGroup> evaluateRelations(
+            String projectCode, String ruleKey, String ruleVersion, RelationDef rule, boolean persist) {
         List<Entity> reqs =
-                repo.listEntities(projectCode, "REQUIREMENT").stream()
+                repo.listEntities(projectCode, rule.fromType()).stream()
                         .filter(e -> !e.deleted())
                         .toList();
         List<Entity> tasks =
-                repo.listEntities(projectCode, "TASK").stream()
+                repo.listEntities(projectCode, rule.toType()).stream()
                         .filter(e -> !e.deleted())
                         .toList();
         List<Decision> decisions = repo.listActiveDecisions(projectCode);
 
-        Map<String, List<Entity>> reqByCode = new HashMap<>();
+        Map<String, List<Entity>> reqByKey = new HashMap<>();
         for (Entity r : reqs) {
-            if (!isBlank(r.code())) {
-                reqByCode.computeIfAbsent(r.code().trim(), k -> new ArrayList<>()).add(r);
+            String key = DynamicRuleEngine.extractField(r.mappedJson(), rule.matchFromField());
+            if (!isBlank(key) && !DynamicRuleEngine.isExcludedMatchKey(rule, key)) {
+                reqByKey.computeIfAbsent(key, k -> new ArrayList<>()).add(r);
             }
         }
         Map<Long, Entity> reqById = new HashMap<>();
@@ -520,8 +692,10 @@ public class PlatformService {
 
         List<CandidateGroup> groups = new ArrayList<>();
         for (Entity task : tasks) {
-            String ref = task.reqRef() == null ? "" : task.reqRef().trim();
-            List<Entity> matched = ref.isEmpty() ? List.of() : reqByCode.getOrDefault(ref, List.of());
+            String ref = DynamicRuleEngine.extractField(task.mappedJson(), rule.matchToField());
+            boolean excludedKey = DynamicRuleEngine.isExcludedMatchKey(rule, ref);
+            List<Entity> matched =
+                    (isBlank(ref) || excludedKey) ? List.of() : reqByKey.getOrDefault(ref, List.of());
 
             Set<Long> excluded = new HashSet<>();
             Long lockedId = null;
@@ -559,10 +733,12 @@ public class PlatformService {
                 }
             }
 
-            repo.expireOtherRelationsForTask(projectCode, rule.relationType(), task.id(), chosenFromId);
-            if (chosenFromId != null) {
-                repo.upsertActiveRelation(
-                        projectCode, rule.relationType(), chosenFromId, task.id(), origin, rule.ruleKey(), rule.version());
+            if (persist) {
+                repo.expireOtherRelationsForTask(projectCode, rule.relationType(), task.id(), chosenFromId);
+                if (chosenFromId != null) {
+                    repo.upsertActiveRelation(
+                            projectCode, rule.relationType(), chosenFromId, task.id(), origin, ruleKey, ruleVersion);
+                }
             }
 
             List<CandidateOption> options = new ArrayList<>();
@@ -583,7 +759,15 @@ public class PlatformService {
                 Entity r = reqById.get(lockedId);
                 options.add(new CandidateOption(r.id(), r.externalId(), r.code(), r.title(), false, true, true));
             }
-            groups.add(new CandidateGroup(task.id(), task.externalId(), ref, task.status(), linkState, lockedId, options));
+            groups.add(
+                    new CandidateGroup(
+                            task.id(),
+                            task.externalId(),
+                            ref == null ? "" : ref,
+                            task.status(),
+                            linkState,
+                            lockedId,
+                            options));
         }
         return groups;
     }

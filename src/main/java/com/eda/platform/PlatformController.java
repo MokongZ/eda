@@ -7,11 +7,17 @@ import com.eda.platform.PlatformModels.Decision;
 import com.eda.platform.PlatformModels.DecisionReq;
 import com.eda.platform.PlatformModels.Entity;
 import com.eda.platform.PlatformModels.Instance;
+import com.eda.platform.PlatformModels.PreviewMappingReq;
+import com.eda.platform.PlatformModels.PreviewMappingResp;
+import com.eda.platform.PlatformModels.PreviewRelationReq;
+import com.eda.platform.PlatformModels.PublishRuleReq;
 import com.eda.platform.PlatformModels.PullResult;
 import com.eda.platform.PlatformModels.PushResult;
 import com.eda.platform.PlatformModels.QualityIssue;
 import com.eda.platform.PlatformModels.Receipt;
 import com.eda.platform.PlatformModels.RelationView;
+import com.eda.platform.PlatformModels.RuleDefinition;
+import com.eda.platform.PlatformModels.SaveRuleDraftReq;
 import com.eda.platform.PlatformModels.TraceView;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.http.HttpStatus;
@@ -120,5 +126,46 @@ public class PlatformController {
     @GetMapping("/entities/{id}/trace")
     public TraceView trace(@PathVariable long id) {
         return service.trace(id);
+    }
+
+    // ---- Low-code rules (Draft -> Preview -> Publish -> Rollback) ----
+
+    @GetMapping("/rules")
+    public List<RuleDefinition> rules(
+            @RequestParam(defaultValue = "A") String project,
+            @RequestParam(required = false) String kind,
+            @RequestParam(required = false) String ruleKey) {
+        return service.listRuleDefs(project, kind, ruleKey);
+    }
+
+    @PostMapping("/rules/drafts")
+    public RuleDefinition saveDraft(@RequestBody SaveRuleDraftReq req) {
+        return service.saveRuleDraft(req);
+    }
+
+    @PostMapping("/rules/preview-mapping")
+    public PreviewMappingResp previewMapping(@RequestBody PreviewMappingReq req) {
+        return service.previewMapping(req);
+    }
+
+    @PostMapping("/rules/preview-relation")
+    public List<CandidateGroup> previewRelation(@RequestBody PreviewRelationReq req) {
+        return service.previewRelation(req);
+    }
+
+    @PostMapping("/rules/{id}/publish")
+    public RuleDefinition publishRule(
+            @PathVariable long id, @RequestBody(required = false) PublishRuleReq req) {
+        return service.publishRule(id, req);
+    }
+
+    @PostMapping("/rules/rollback")
+    public RuleDefinition rollbackRule(
+            @RequestParam String project,
+            @RequestParam String kind,
+            @RequestParam String ruleKey,
+            @RequestParam String targetVersion,
+            @RequestParam(defaultValue = "operator") String actor) {
+        return service.rollbackRule(project, kind, ruleKey, targetVersion, actor);
     }
 }

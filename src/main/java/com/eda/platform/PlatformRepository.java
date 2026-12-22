@@ -8,6 +8,7 @@ import com.eda.platform.PlatformModels.QualityIssue;
 import com.eda.platform.PlatformModels.Receipt;
 import com.eda.platform.PlatformModels.RelationRule;
 import com.eda.platform.PlatformModels.RelationView;
+import com.eda.platform.PlatformModels.RuleDefinition;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -647,6 +648,136 @@ public class PlatformRepository {
                 RELATION_VIEW_SQL + " WHERE r.to_entity_id = ? ORDER BY r.active DESC, r.id DESC",
                 relationViewMapper,
                 toEntityId);
+    }
+
+    private final RowMapper<RuleDefinition> ruleDefMapper =
+            (rs, n) ->
+                    new RuleDefinition(
+                            rs.getLong("id"),
+                            rs.getString("project_code"),
+                            rs.getString("kind"),
+                            rs.getString("rule_key"),
+                            rs.getInt("version_no"),
+                            rs.getString("version_label"),
+                            rs.getString("status"),
+                            rs.getBoolean("active"),
+                            rs.getString("body_json"),
+                            rs.getString("digest"),
+                            rs.getString("based_on_version"),
+                            rs.getString("published_by"),
+                            rs.getString("note"),
+                            toInstant(rs.getTimestamp("created_at")),
+                            toInstant(rs.getTimestamp("published_at")));
+
+    // ---- Versioned low-code rule definitions ----
+
+    public List<RuleDefinition> listRuleDefs(String projectCode, String kind, String ruleKey) {
+        if (kind != null && !kind.isBlank() && ruleKey != null && !ruleKey.isBlank()) {
+            return jdbc.query(
+                    "SELECT * FROM eda_rule_definition WHERE project_code=? AND kind=? AND rule_key=? ORDER BY version_no DESC",
+                    ruleDefMapper,
+                    projectCode,
+                    kind,
+                    ruleKey);
+        }
+        return jdbc.query(
+                "SELECT * FROM eda_rule_definition WHERE project_code=? ORDER BY kind, rule_key, version_no DESC",
+                ruleDefMapper,
+                projectCode);
+    }
+
+    public Optional<RuleDefinition> findActiveRuleDef(String projectCode, String kind, String ruleKey) {
+        List<RuleDefinition> list =
+                jdbc.query(
+                        "SELECT * FROM eda_rule_definition WHERE project_code=? AND kind=? AND rule_key=? AND active=TRUE LIMIT 1",
+                        ruleDefMapper,
+                        projectCode,
+                        kind,
+                        ruleKey);
+        return list.stream().findFirst();
+    }
+
+    public Optional<RuleDefinition> findRuleDefById(long id) {
+        List<RuleDefinition> list =
+                jdbc.query("SELECT * FROM eda_rule_definition WHERE id=?", ruleDefMapper, id);
+        return list.stream().findFirst();
+    }
+
+    public Optional<RuleDefinition> findRuleDefByVersion(
+            String projectCode, String kind, String ruleKey, String versionLabel) {
+        List<RuleDefinition> list =
+                jdbc.query(
+                        "SELECT * FROM eda_rule_definition WHERE project_code=? AND kind=? AND rule_key=? AND version_label=?",
+                        ruleDefMapper,
+                        projectCode,
+                        kind,
+                        ruleKey,
+                        versionLabel);
+        return list.stream().findFirst();
+    }
+
+    public int nextRuleVersionNo(String projectCode, String kind, String ruleKey) {
+        Integer max =
+                jdbc.queryForObject(
+                        "SELECT COALESCE(MAX(version_no), 0) FROM eda_rule_definition WHERE project_code=? AND kind=? AND rule_key=?",
+                        Integer.class,
+                        projectCode,
+                        kind,
+                        ruleKey);
+        return (max == null ? 0 : max) + 1;
+    }
+
+    public long insertRuleDef(
+            String projectCode,
+            String kind,
+            String ruleKey,
+            int versionNo,
+            String versionLabel,
+            String status,
+            boolean active,
+            String bodyJson,
+            String digest,
+            String basedOnVersion,
+            String publishedBy,
+            String note) {
+        Timestamp publishedAt = "PUBLISHED".equals(status) ? Timestamp.from(Instant.now()) : null;
+        return insertReturningId(
+                "INSERT INTO eda_rule_definition (project_code, kind, rule_key, version_no, version_label, status, active, body_json, digest, based_on_version, published_by, note, published_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                projectCode,
+                kind,
+                ruleKey,
+                versionNo,
+                versionLabel,
+                status,
+                active,
+                bodyJson,
+                digest,
+                basedOnVersion,
+                publishedBy,
+                note,
+                publishedAt);
+    }
+
+    public void updateDraftRuleDef(long id, String bodyJson, String digest, String note) {
+        jdbc.update(
+                "UPDATE eda_rule_definition SET body_json=?, digest=?, note=? WHERE id=? AND status='DRAFT'",
+                bodyJson,
+                digest,
+                note,
+                id);
+    }
+
+    public void activateRuleDef(String projectCode, String kind, String ruleKey, long id, String actor, String note) {
+        jdbc.update(
+                "UPDATE eda_rule_definition SET active=FALSE WHERE project_code=? AND kind=? AND rule_key=? AND active=TRUE",
+                projectCode,
+                kind,
+                ruleKey);
+        jdbc.update(
+                "UPDATE eda_rule_definition SET status='PUBLISHED', active=TRUE, published_by=?, note=COALESCE(?, note), published_at=now() WHERE id=?",
+                actor,
+                note,
+                id);
     }
 
     /** Ensure statement import is retained cleanly if needed in future extensions. */
