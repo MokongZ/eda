@@ -28,6 +28,12 @@ public final class ApiAccess {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,"operation not permitted");
     }
 
+    public static boolean canReadScope(String source, String scope) {
+        return current().grants().stream().anyMatch(grant ->
+                (grant.source().equals("*") || grant.source().equals(source))
+                && (grant.scope().equals("*") || grant.scope().equals(scope)));
+    }
+
     public static boolean visible(String source,String scope,String target) {
         return target!=null&&current().allows(source,scope,target);
     }

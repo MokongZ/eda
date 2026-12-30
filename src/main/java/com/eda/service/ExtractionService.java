@@ -70,6 +70,13 @@ public class ExtractionService {
     @Value("${eda.change-stage.max-bytes:2147483648}") private long maxStageBytes=2L*1024*1024*1024;
     @Value("${eda.change-stage.max-batches:100000}") private int maxStageBatches=100_000;
     private final java.util.Set<Long> active = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.ScheduledExecutorService renewals =
+            java.util.concurrent.Executors.newScheduledThreadPool(2, task -> {
+                Thread thread = new Thread(task, "eda-lease-renewal");
+                thread.setDaemon(true);
+                return thread;
+            });
+
     private final ExecutorService executor = new java.util.concurrent.ThreadPoolExecutor(2,2,0L,
             java.util.concurrent.TimeUnit.MILLISECONDS,new java.util.concurrent.ArrayBlockingQueue<>(100));
 
@@ -208,7 +215,7 @@ public class ExtractionService {
     }
 
     @jakarta.annotation.PreDestroy
-    public void shutdown() {executor.shutdownNow();}
+    public void shutdown() {executor.shutdownNow(); renewals.shutdownNow();}
 
     /** Fixture-only manual abort. Never consume a pending sequence without a receiver terminal receipt. */
     public ExtractionRun abortFailed(long runId) {
@@ -269,6 +276,10 @@ public class ExtractionService {
 
     public ExtractionRun getRun(long runId) {
         return runRepo.findById(runId).orElse(null);
+    }
+
+    public List<ExtractionRun> recent(int limit, java.util.function.Predicate<ExtractionRun> visible) {
+        return runRepo.recent(limit, visible);
     }
 
     public List<ExtractionRun> recent(int limit) {
@@ -388,6 +399,18 @@ public class ExtractionService {
             });
             throw new ConcurrentExtractionException("run state changed");
         }
+        // Ingest, sorting and unchanged diffs can run for a full lease without a batch write.
+        long interval = coordinator.renewalInterval().toMillis();
+        var renewal = renewals.scheduleWithFixedDelay(() -> {
+            try {
+                coordinator.heartbeat(attempt);
+            } catch (ConcurrentExtractionException lost) {
+                // Stop this timer. Every durable write still rechecks the attempt fence.
+                throw lost;
+            } catch (RuntimeException transientFailure) {
+                log.warn("Lease renewal failed for run {}, will retry", runId);
+            }
+        }, interval, interval, java.util.concurrent.TimeUnit.MILLISECONDS);
         try {
             if (extract) {
                 Path rawDir = extractAndRetrieve(run, request, runId, attempt);
@@ -492,6 +515,8 @@ public class ExtractionService {
             });
             log.warn("run {} failed; error type {}", runId, e.getClass().getSimpleName());
             return run;
+        } finally {
+            renewal.cancel(false);
         }
     }
 

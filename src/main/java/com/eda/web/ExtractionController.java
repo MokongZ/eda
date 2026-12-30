@@ -98,7 +98,9 @@ public class ExtractionController {
     @GetMapping
     public List<RunResponse> recent(@RequestParam(defaultValue = "20") int limit) {
         ApiAccess.role(Role.OBSERVER);
-        return RunResponse.from(service.recent(limit).stream().filter(run->ApiAccess.visible(run.dataSourceId(),run.scopeKey(),service.targetOf(run.id()).orElse(null))).toList());
+        return RunResponse.from(service.recent(limit, run ->
+                ApiAccess.canReadScope(run.dataSourceId(), run.scopeKey())
+                && ApiAccess.visible(run.dataSourceId(),run.scopeKey(),service.targetOf(run.id()).orElse(null))));
     }
     private void authorizeRun(long id,Role role){
         ApiAccess.role(role);

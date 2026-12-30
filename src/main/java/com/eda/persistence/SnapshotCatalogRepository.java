@@ -11,7 +11,9 @@ public interface SnapshotCatalogRepository {
 
     Optional<SnapshotMeta> findById(String snapshotId);
 
-    List<SnapshotMeta> recent(int limit);
+    default List<SnapshotMeta> recent(int limit) { return recent(limit, value -> true); }
+
+    List<SnapshotMeta> recent(int limit, java.util.function.Predicate<SnapshotMeta> visible);
 
     void deleteById(String snapshotId);
 }

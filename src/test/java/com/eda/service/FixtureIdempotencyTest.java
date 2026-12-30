@@ -24,6 +24,43 @@ import static org.junit.jupiter.api.Assertions.*;
 class FixtureIdempotencyTest {
     @Autowired ExtractionService service;
     @Autowired JdbcTemplate jdbc;
+    @Autowired FixtureDeliveryCoordinator coordinator;
+    @Autowired com.eda.persistence.RunRepository runs;
+
+    private final java.util.Set<String> prepared = new java.util.HashSet<>();
+
+    private long enqueue(String scope) {
+        var request = new ExtractionRequest(LocalDropConnector.DEFAULT_DATA_SOURCE_ID,
+                new ExtractionScope(scope), ExtractionType.FULL, TriggerType.MANUAL);
+        var run = new com.eda.domain.model.ExtractionRun(request.dataSourceId(), scope,
+                request.type(), request.triggerType());
+        if (prepared.add(scope)) coordinator.prepareLane(request);
+        runs.insert(run);
+        coordinator.register(run.id(), request);
+        return run.id();
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void failedLaneCannotCrowdOutAnotherLane() {
+        String blocked = "blocked-" + UUID.randomUUID();
+        long first = enqueue(blocked);
+        assertTrue(runs.failRequested(first, "test"));
+        for (int i = 0; i < 101; i++) enqueue(blocked);
+        long ready = enqueue("ready-" + UUID.randomUUID());
+        assertTrue(coordinator.requested(100).contains(ready));
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void recentLimitCountsOnlyVisibleRunsAcrossPages() {
+        String visible = "visible-" + UUID.randomUUID();
+        long first = enqueue(visible);
+        for (int i = 0; i < 101; i++) enqueue("hidden");
+        var page = service.recent(1, run -> visible.equals(run.scopeKey()));
+        assertEquals(1, page.size());
+        assertEquals(first, page.get(0).id());
+    }
 
     @Test
     void scopedClientKeyReplaysSameGlobalRequestAndDifferentBodyConflicts() throws Exception {

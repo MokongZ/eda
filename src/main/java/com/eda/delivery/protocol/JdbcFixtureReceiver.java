@@ -153,7 +153,7 @@ public final class JdbcFixtureReceiver implements ReceiverProtocol {
             jdbc.query("""
                     SELECT digest FROM fixture_receiver_batch WHERE lane_id=? AND delivery_sequence=?
                     ORDER BY ordinal
-                    """, rs -> verifier.add(rs.getString(1)), k.laneId(),k.sequence());
+                    """, rs -> { verifier.add(rs.getString(1)); }, k.laneId(),k.sequence());
             if (!claim.manifestDigest().equals(verifier.finish())) conflict("receiver manifest digest mismatch");
             return commitTerminal(lane,k,TerminalKind.FINISHED,claim.manifestDigest());
         });

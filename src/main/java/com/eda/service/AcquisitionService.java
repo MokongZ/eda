@@ -77,6 +77,10 @@ public class AcquisitionService {
         return repository.save(record);
     }
 
+    public List<AcquisitionRecord> recent(int limit, java.util.function.Predicate<AcquisitionRecord> visible) {
+        return repository.recent(limit, visible);
+    }
+
     public List<AcquisitionRecord> recent(int limit) {
         return repository.recent(limit);
     }

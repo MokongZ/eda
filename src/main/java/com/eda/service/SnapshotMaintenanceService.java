@@ -30,6 +30,10 @@ public class SnapshotMaintenanceService {
         this.runRepo = runRepo;
     }
 
+    public List<SnapshotMeta> recent(int limit, java.util.function.Predicate<SnapshotMeta> visible) {
+        return catalogRepo.recent(limit, visible);
+    }
+
     public List<SnapshotMeta> recent(int limit) {
         return catalogRepo.recent(limit);
     }

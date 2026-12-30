@@ -8,5 +8,7 @@ public interface AcquisitionRepository {
 
     AcquisitionRecord save(AcquisitionRecord record);
 
-    List<AcquisitionRecord> recent(int limit);
+    default List<AcquisitionRecord> recent(int limit) { return recent(limit, value -> true); }
+
+    List<AcquisitionRecord> recent(int limit, java.util.function.Predicate<AcquisitionRecord> visible);
 }

@@ -31,7 +31,9 @@ public class SnapshotController {
     @GetMapping
     public List<SnapshotResp> recent(@RequestParam(defaultValue = "20") int limit) {
         ApiAccess.role(Role.OBSERVER);
-        return service.recent(limit).stream().filter(meta->ApiAccess.visible(meta.dataSourceId(),meta.scopeKey(),target(meta))).map(SnapshotResp::from).toList();
+        return service.recent(limit, meta ->
+                ApiAccess.canReadScope(meta.dataSourceId(), meta.scopeKey())
+                && ApiAccess.visible(meta.dataSourceId(),meta.scopeKey(),target(meta))).stream().map(SnapshotResp::from).toList();
     }
 
     @GetMapping("/{id}")

@@ -40,15 +40,13 @@ public class MybatisAcquisitionRepository implements AcquisitionRepository {
     }
 
     @Override
-    public List<AcquisitionRecord> recent(int limit) {
-        int lim = Math.max(1, Math.min(limit, 200));
-        return mapper.selectList(
-                        new LambdaQueryWrapper<AcquisitionEntity>()
-                                .orderByDesc(AcquisitionEntity::getId)
-                                .last("LIMIT " + lim))
-                .stream()
-                .map(this::toDomain)
-                .toList();
+    public List<AcquisitionRecord> recent(int limit, java.util.function.Predicate<AcquisitionRecord> visible) {
+        return RecentPage.<AcquisitionEntity, AcquisitionRecord>collect(limit, cursor -> {
+            var query = new LambdaQueryWrapper<AcquisitionEntity>()
+                    .orderByDesc(AcquisitionEntity::getId);
+            if (cursor != null) query.lt(AcquisitionEntity::getId, cursor.getId());
+            return mapper.selectList(query.last("LIMIT 100"));
+        }, this::toDomain, visible);
     }
 
     private AcquisitionRecord toDomain(AcquisitionEntity e) {

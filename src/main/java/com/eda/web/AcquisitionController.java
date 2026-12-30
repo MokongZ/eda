@@ -41,8 +41,8 @@ public class AcquisitionController {
     @GetMapping
     public List<AcquisitionRecord> recent(@RequestParam(defaultValue = "20") int limit) {
         ApiAccess.role(Role.OBSERVER);
-        return acquisitionService.recent(limit).stream().filter(record->ApiAccess.visible(record.dataSourceId(),record.scopeKey(),record.deliveryTargetId())
-                && matchesOwner(record)).map(AcquisitionController::sanitize).toList();
+        return acquisitionService.recent(limit, record->ApiAccess.visible(record.dataSourceId(),record.scopeKey(),record.deliveryTargetId())
+                && matchesOwner(record)).stream().map(AcquisitionController::sanitize).toList();
     }
     private boolean matchesOwner(AcquisitionRecord record){
         if(record.runId()==null)return true;

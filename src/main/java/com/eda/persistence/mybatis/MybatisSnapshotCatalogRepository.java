@@ -50,15 +50,18 @@ public class MybatisSnapshotCatalogRepository implements SnapshotCatalogReposito
     }
 
     @Override
-    public List<SnapshotMeta> recent(int limit) {
-        int lim = Math.max(1, Math.min(limit, 200));
-        return mapper.selectList(
-                        new LambdaQueryWrapper<SnapshotEntity>()
-                                .orderByDesc(SnapshotEntity::getCreatedAt)
-                                .last("LIMIT " + lim))
-                .stream()
-                .map(this::toDomain)
-                .toList();
+    public List<SnapshotMeta> recent(int limit, java.util.function.Predicate<SnapshotMeta> visible) {
+        return RecentPage.<SnapshotEntity, SnapshotMeta>collect(limit, cursor -> {
+            var query = new LambdaQueryWrapper<SnapshotEntity>()
+                    .orderByDesc(SnapshotEntity::getCreatedAt)
+                    .orderByDesc(SnapshotEntity::getSnapshotId);
+            if (cursor != null) {
+                query.and(q -> q.lt(SnapshotEntity::getCreatedAt, cursor.getCreatedAt())
+                        .or(same -> same.eq(SnapshotEntity::getCreatedAt, cursor.getCreatedAt())
+                                .lt(SnapshotEntity::getSnapshotId, cursor.getSnapshotId())));
+            }
+            return mapper.selectList(query.last("LIMIT 100"));
+        }, this::toDomain, visible);
     }
 
     @Override

@@ -53,6 +53,7 @@ class FixtureSafetyTest {
 
     private FixtureDeliveryCoordinator coordinatorForSafety() {
         var coordinator=mock(FixtureDeliveryCoordinator.class);
+        when(coordinator.renewalInterval()).thenReturn(java.time.Duration.ofMillis(20));
         when(coordinator.load(anyLong())).thenAnswer(call->new FixtureDeliveryCoordinator.Plan(call.getArgument(0),"request",request(),"digest"));
         when(coordinator.claim(any())).thenAnswer(call->new JdbcLaneCoordinator.Attempt(new JdbcLaneCoordinator.LaneKey("ds","A","fixture"),7,1,"batch",1,"owner","digest"));
         return coordinator;
@@ -169,12 +170,22 @@ class FixtureSafetyTest {
         cp.lastAttemptedSnapshotId("old-attempt");
         when(cpRepo.claimExisting("ds","A",AccessMode.DROP,7)).thenReturn(Optional.of(cp));
         when(cpRepo.saveOwned(cp,7)).thenReturn(true);
+        var renewed = new CountDownLatch(1);
+        Thread worker = Thread.currentThread();
+        doAnswer(call -> {
+            if (Thread.currentThread() != worker) renewed.countDown();
+            return null;
+        }).when(coordinator).heartbeat(attempt);
         when(store.ingest(any(),eq(7L),eq("ds"),eq("A")))
-                .thenReturn(SnapshotMeta.ready("new-unreferenced",7,"ds","A","fixture","sha",0,0));
+                .thenAnswer(call -> {
+                    assertTrue(renewed.await(5, TimeUnit.SECONDS), "lease must renew during ingest");
+                    return SnapshotMeta.ready("new-unreferenced",7,"ds","A","fixture","sha",0,0);
+                });
         doThrow(new EdaException("simulated catalog write failure")).when(catalog).saveIfAbsent(any());
         var sut=new ExtractionService(new DataSourceConnectorRegistry(List.of(local)),store,null,
                 new LoggingDelivery(),runs,cpRepo,changes,catalog,tm,true,coordinator);
-        var failed=sut.execute(request());
+        ExtractionRun failed;
+        try { failed=sut.execute(request()); } finally { sut.shutdown(); }
         assertEquals(ExtractionStatus.FAILED,failed.status());
         assertNull(failed.snapshotId());
         assertEquals("old-attempt",cp.lastAttemptedSnapshotId());

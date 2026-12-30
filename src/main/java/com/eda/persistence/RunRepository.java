@@ -13,7 +13,9 @@ public interface RunRepository {
 
     Optional<ExtractionRun> findById(long id);
 
-    List<ExtractionRun> recent(int limit);
+    default List<ExtractionRun> recent(int limit) { return recent(limit, value -> true); }
+
+    List<ExtractionRun> recent(int limit, java.util.function.Predicate<ExtractionRun> visible);
 
     boolean referencesSnapshot(String snapshotId);
 

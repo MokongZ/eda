@@ -57,15 +57,13 @@ public class MybatisRunRepository implements RunRepository {
     }
 
     @Override
-    public List<ExtractionRun> recent(int limit) {
-        int lim = Math.max(1, Math.min(limit, 200));
-        return mapper.selectList(
-                        new LambdaQueryWrapper<RunEntity>()
-                                .orderByDesc(RunEntity::getId)
-                                .last("LIMIT " + lim))
-                .stream()
-                .map(this::toDomain)
-                .toList();
+    public List<ExtractionRun> recent(int limit, java.util.function.Predicate<ExtractionRun> visible) {
+        return RecentPage.<RunEntity, ExtractionRun>collect(limit, cursor -> {
+            var query = new LambdaQueryWrapper<RunEntity>()
+                    .orderByDesc(RunEntity::getId);
+            if (cursor != null) query.lt(RunEntity::getId, cursor.getId());
+            return mapper.selectList(query.last("LIMIT 100"));
+        }, this::toDomain, visible);
     }
 
     @Override

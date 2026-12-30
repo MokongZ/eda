@@ -24,6 +24,9 @@ import java.util.UUID;
 /** Durable offline fixture coordinator. Does not enable a production source or receiver. */
 @Service
 public class FixtureDeliveryCoordinator {
+    private static final Duration LEASE = Duration.ofMinutes(5);
+    Duration renewalInterval() { return LEASE.dividedBy(5); }
+
     private static final String TARGET="offline-fixture-v1";
     private final JdbcTemplate jdbc;
     private final ChangeRepository changeRepo;
@@ -39,7 +42,7 @@ public class FixtureDeliveryCoordinator {
         this.jdbc=jdbc;
         this.changeRepo=changeRepo;
         this.transactions=new org.springframework.transaction.support.TransactionTemplate(tm);
-        this.lanes=new JdbcLaneCoordinator(jdbc,tm,Clock.systemUTC(),Duration.ofMinutes(5));
+        this.lanes=new JdbcLaneCoordinator(jdbc,tm,Clock.systemUTC(),LEASE);
         this.receiver=new JdbcFixtureReceiver(jdbc,tm);
     }
 
@@ -170,10 +173,18 @@ public class FixtureDeliveryCoordinator {
         int n=Math.min(Math.max(limit,1),100);
         return jdbc.queryForList("""
                 SELECT p.run_id FROM eda_fixture_plan p JOIN extraction_run r ON p.run_id=r.id
-                LEFT JOIN eda_lane_run_binding b ON b.run_id=r.id
-                LEFT JOIN eda_lane_state l ON l.lane_id=b.lane_id
+                JOIN eda_lane_state l ON l.lane_id=p.lane_id
                 WHERE r.status IN ('REQUESTED','EXTRACTING','SNAPSHOT_READY','DIFFING','DELIVERING')
                     AND (l.owner_token IS NULL OR l.lease_until<=CURRENT_TIMESTAMP)
+                    AND (l.pending_run_id=p.run_id OR (
+                        l.pending_run_id IS NULL AND NOT EXISTS (
+                            SELECT 1 FROM eda_fixture_plan prior_plan
+                            JOIN extraction_run prior_run ON prior_run.id=prior_plan.run_id
+                            WHERE prior_plan.lane_id=p.lane_id
+                              AND prior_plan.accepted_order<p.accepted_order
+                              AND prior_run.status NOT IN ('SUCCEEDED','CANCELLED')
+                        )
+                    ))
                 ORDER BY p.run_id LIMIT ?
                 """,Long.class,n);
     }
