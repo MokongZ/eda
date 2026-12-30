@@ -29,6 +29,7 @@ public class MybatisChangeRepository implements ChangeRepository {
         for (ExternalChange c : changes) {
             ChangeEntity e = new ChangeEntity();
             e.setRunId(runId);
+            e.setDeliveryPhase(phase(c));
             e.setSubjectType(c.subjectType().name());
             e.setChangeType(c.changeType().name());
             e.setSourceSystem(sourceSystem);
@@ -39,6 +40,11 @@ public class MybatisChangeRepository implements ChangeRepository {
             e.setTargetResourceType(c.targetResourceType());
             e.setTargetExternalId(c.targetExternalId());
             e.setRelationType(c.relationType());
+            e.setTargetContainerKey(c.targetContainerKey());
+            e.setRelationDirection(c.relationDirection());
+            e.setRelationId(c.relationId());
+            e.setTargetVersion(c.targetVersion());
+            e.setTargetVisibility(c.targetVisibility());
             e.setBeforeHash(c.beforeHash());
             e.setAfterHash(c.afterHash());
             e.setPayloadRef(c.payloadRef());
@@ -47,26 +53,41 @@ public class MybatisChangeRepository implements ChangeRepository {
     }
 
     @Override
+    public void deleteByRunId(long runId) {
+        mapper.delete(new LambdaQueryWrapper<ChangeEntity>().eq(ChangeEntity::getRunId, runId));
+    }
+
+    @Override
     public List<ExternalChange> findByRunId(long runId) {
         return mapper.selectList(
                         new LambdaQueryWrapper<ChangeEntity>()
                                 .eq(ChangeEntity::getRunId, runId)
-                                .orderByAsc(ChangeEntity::getId))
-                .stream()
-                .map(
-                        e ->
-                                new ExternalChange(
-                                        ChangeSubjectType.valueOf(e.getSubjectType()),
-                                        ChangeType.valueOf(e.getChangeType()),
-                                        e.getResourceType(),
-                                        e.getContainerKey(),
-                                        e.getExternalId(),
-                                        e.getTargetResourceType(),
-                                        e.getTargetExternalId(),
-                                        e.getRelationType(),
-                                        e.getBeforeHash(),
-                                        e.getAfterHash(),
-                                        e.getPayloadRef()))
-                .toList();
+                                .orderByAsc(ChangeEntity::getDeliveryPhase,ChangeEntity::getId))
+                .stream().map(MybatisChangeRepository::toDomain).toList();
+    }
+
+    @Override
+    public List<ChangeRow> pageByRunId(long runId,int afterPhase,long afterId,int limit) {
+        int size=Math.max(1,Math.min(limit,500));
+        return mapper.selectList(new LambdaQueryWrapper<ChangeEntity>()
+                .eq(ChangeEntity::getRunId,runId)
+                .and(w->w.gt(ChangeEntity::getDeliveryPhase,afterPhase)
+                        .or(n->n.eq(ChangeEntity::getDeliveryPhase,afterPhase).gt(ChangeEntity::getId,afterId)))
+                .orderByAsc(ChangeEntity::getDeliveryPhase,ChangeEntity::getId)
+                .last("LIMIT "+size)).stream().map(e->new ChangeRow(e.getId(),e.getDeliveryPhase(),toDomain(e))).toList();
+    }
+
+    private static int phase(ExternalChange c) {
+        if(c.subjectType()==ChangeSubjectType.RESOURCE)
+            return c.changeType()==ChangeType.DELETE?3:0;
+        return c.changeType()==ChangeType.DELETE?1:2;
+    }
+
+    private static ExternalChange toDomain(ChangeEntity e) {
+        return new ExternalChange(ChangeSubjectType.valueOf(e.getSubjectType()),ChangeType.valueOf(e.getChangeType()),
+                e.getResourceType(),e.getContainerKey(),e.getExternalId(),e.getTargetResourceType(),
+                e.getTargetExternalId(),e.getRelationType(),e.getBeforeHash(),e.getAfterHash(),
+                e.getPayloadRef(),e.getTargetContainerKey(),e.getRelationDirection(),e.getRelationId(),
+                e.getTargetVersion(),e.getTargetVisibility());
     }
 }

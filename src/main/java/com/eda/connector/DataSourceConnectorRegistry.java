@@ -27,12 +27,7 @@ public class DataSourceConnectorRegistry {
     public DataSourceConnector require(String dataSourceId) {
         DataSourceConnector c = byId.get(dataSourceId);
         if (c == null) {
-            throw new EdaException(
-                    "no connector registered for dataSourceId="
-                            + dataSourceId
-                            + " (available="
-                            + byId.keySet()
-                            + ")");
+            throw new EdaException("data source unavailable");
         }
         return c;
     }

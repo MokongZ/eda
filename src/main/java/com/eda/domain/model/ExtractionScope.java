@@ -8,10 +8,9 @@ import java.util.Objects;
 public record ExtractionScope(String scopeKey, boolean includeDeleted, Map<String, String> params) {
 
     public ExtractionScope {
-        if (scopeKey == null || scopeKey.isBlank()) {
-            throw new IllegalArgumentException("scopeKey must not be blank");
+        if (!isCanonical(scopeKey)) {
+            throw new IllegalArgumentException("scopeKey must be canonical and nonblank");
         }
-        scopeKey = scopeKey.trim();
         params = params == null ? Collections.emptyMap() : Map.copyOf(params);
     }
 
@@ -21,6 +20,12 @@ public record ExtractionScope(String scopeKey, boolean includeDeleted, Map<Strin
 
     public ExtractionScope(String scopeKey, boolean includeDeleted) {
         this(scopeKey, includeDeleted, Collections.emptyMap());
+    }
+
+    public static boolean isCanonical(String value) {
+        return value != null && !value.isBlank()
+                && value.equals(value.trim()) && value.equals(value.strip())
+                && value.codePoints().noneMatch(cp -> Character.isISOControl(cp) || cp>=0xD800 && cp<=0xDFFF);
     }
 
     public String param(String key) {

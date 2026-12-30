@@ -19,10 +19,12 @@ import java.util.List;
 
 /** Core EDA bean wiring. Custom connectors/delivery ports are auto-discovered as Spring beans. */
 @Configuration
+@org.springframework.scheduling.annotation.EnableScheduling
 @EnableConfigurationProperties({
     SnapshotProperties.class,
     DropProperties.class,
-    ScheduleProperties.class
+    ScheduleProperties.class,
+    ApiSecurityProperties.class
 })
 public class EdaConfig {
 

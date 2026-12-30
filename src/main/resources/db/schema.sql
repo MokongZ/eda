@@ -103,188 +103,154 @@ CREATE INDEX IF NOT EXISTS idx_acquisition_request_scope
     ON acquisition_request (data_source_id, scope_key, id DESC);
 
 
--- ============================================================================
--- EDA Platform Vertical Slice (M1-Lite: multi-instance ingest, receipt dedup,
--- mapping/quarantine, cross-system linking, manual decisions, and traceability)
--- ============================================================================
-
-CREATE TABLE IF NOT EXISTS eda_instance
-(
-    id             BIGSERIAL PRIMARY KEY,
-    instance_key   VARCHAR(128) NOT NULL,
-    project_code   VARCHAR(128) NOT NULL,
-    connector_type VARCHAR(64)  NOT NULL,
-    base_url       VARCHAR(512),
-    scope_key      VARCHAR(256) NOT NULL,
-    stream_key     VARCHAR(128) NOT NULL,
-    enabled        BOOLEAN      NOT NULL DEFAULT TRUE,
-    created_at     TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
-    CONSTRAINT uk_eda_instance UNIQUE (project_code, instance_key)
+-- Isolated receiver protocol ledger for offline contract fixtures; never use as production SDK.
+CREATE TABLE IF NOT EXISTS fixture_receiver_lane (
+    lane_id VARCHAR(128) PRIMARY KEY,
+    consumed_sequence BIGINT NOT NULL DEFAULT 0,
+    baseline_sequence BIGINT NOT NULL DEFAULT 0,
+    pending_sequence BIGINT,
+    pending_batch VARCHAR(128),
+    accepted_epoch BIGINT NOT NULL DEFAULT 0,
+    manifest_digest CHAR(64),
+    expected_batches INTEGER,
+    CHECK (consumed_sequence >= baseline_sequence),
+    CHECK ((pending_sequence IS NULL AND pending_batch IS NULL AND manifest_digest IS NULL AND expected_batches IS NULL)
+        OR (pending_sequence = consumed_sequence + 1 AND pending_batch IS NOT NULL
+            AND manifest_digest IS NOT NULL AND expected_batches >= 0))
+);
+CREATE TABLE IF NOT EXISTS fixture_receiver_batch (
+    lane_id VARCHAR(128) NOT NULL REFERENCES fixture_receiver_lane(lane_id),
+    delivery_sequence BIGINT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+    digest CHAR(64) NOT NULL,
+    PRIMARY KEY (lane_id,delivery_sequence,ordinal)
+);
+CREATE TABLE IF NOT EXISTS fixture_receiver_event (
+    lane_id VARCHAR(128) NOT NULL REFERENCES fixture_receiver_lane(lane_id),
+    delivery_sequence BIGINT NOT NULL,
+    event_id CHAR(64) NOT NULL,
+    payload_digest CHAR(64) NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+    PRIMARY KEY (lane_id,delivery_sequence,event_id)
+);
+CREATE TABLE IF NOT EXISTS fixture_receiver_terminal (
+    lane_id VARCHAR(128) NOT NULL REFERENCES fixture_receiver_lane(lane_id),
+    delivery_sequence BIGINT NOT NULL,
+    batch_id VARCHAR(128) NOT NULL,
+    kind VARCHAR(16) NOT NULL CHECK (kind IN ('FINISHED','ABORTED')),
+    digest CHAR(64) NOT NULL,
+    receipt_id VARCHAR(128) NOT NULL UNIQUE,
+    PRIMARY KEY(lane_id,delivery_sequence)
 );
 
-CREATE TABLE IF NOT EXISTS eda_batch
-(
-    id             BIGSERIAL PRIMARY KEY,
-    project_code   VARCHAR(128) NOT NULL,
-    instance_key   VARCHAR(128) NOT NULL,
-    scope_key      VARCHAR(256) NOT NULL,
-    stream_key     VARCHAR(128) NOT NULL,
-    batch_key      VARCHAR(256) NOT NULL,
-    kind           VARCHAR(16)  NOT NULL, -- FULL / DELTA / EVENT
-    channel        VARCHAR(16)  NOT NULL, -- PULL / PUSH
-    window_version VARCHAR(128),
-    declared_count BIGINT       NOT NULL DEFAULT 0,
-    valid_count    BIGINT       NOT NULL DEFAULT 0,
-    issue_count    BIGINT       NOT NULL DEFAULT 0,
-    complete       BOOLEAN      NOT NULL DEFAULT FALSE,
-    digest         CHAR(64),
-    status         VARCHAR(16)  NOT NULL, -- STAGED / PUBLISHED / REVIEW / REJECTED / FAILED
-    error_message  TEXT,
-    created_at     TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
-    CONSTRAINT uk_eda_batch UNIQUE (project_code, instance_key, scope_key, stream_key, batch_key)
-);
-CREATE INDEX IF NOT EXISTS idx_eda_batch_proj
-    ON eda_batch (project_code, id DESC);
 
-CREATE TABLE IF NOT EXISTS eda_receipt
-(
-    id           BIGSERIAL PRIMARY KEY,
-    project_code VARCHAR(128) NOT NULL,
-    instance_key VARCHAR(128) NOT NULL,
-    scope_key    VARCHAR(256) NOT NULL,
-    stream_key   VARCHAR(128) NOT NULL,
-    event_id     VARCHAR(256) NOT NULL,
-    revision     BIGINT,
-    digest       CHAR(64)     NOT NULL,
-    outcome      VARCHAR(16)  NOT NULL, -- APPLIED / DUPLICATE / STALE / CONFLICT / REVIEW
-    batch_id     BIGINT,
-    message      TEXT,
-    created_at   TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
-    CONSTRAINT uk_eda_receipt UNIQUE (project_code, instance_key, scope_key, stream_key, event_id)
+-- EDA-side lane state. Delivery sequence consumed by FINISHED or ABORTED, baseline only FINISHED.
+CREATE TABLE IF NOT EXISTS eda_lane_state (
+    lane_id CHAR(64) PRIMARY KEY,
+    source_id VARCHAR(128) NOT NULL,
+    scope_key VARCHAR(256) NOT NULL,
+    target_id VARCHAR(128) NOT NULL,
+    active_generation BIGINT NOT NULL CHECK (active_generation > 0),
+    last_consumed_sequence BIGINT NOT NULL DEFAULT 0,
+    last_baseline_sequence BIGINT NOT NULL DEFAULT 0,
+    pending_run_id BIGINT,
+    pending_sequence BIGINT,
+    pending_batch_id VARCHAR(128),
+    epoch BIGINT NOT NULL DEFAULT 0,
+    plan_digest CHAR(64),
+    manifest_digest CHAR(64),
+    expected_batches INTEGER,
+    snapshot_id VARCHAR(128),
+    previous_snapshot_id VARCHAR(128),
+    owner_token VARCHAR(128),
+    lease_until TIMESTAMP WITH TIME ZONE,
+    UNIQUE(source_id,scope_key,target_id),
+    CHECK(last_consumed_sequence >= last_baseline_sequence),
+    CHECK((pending_run_id IS NULL AND pending_sequence IS NULL AND pending_batch_id IS NULL AND plan_digest IS NULL)
+       OR (pending_run_id IS NOT NULL AND pending_sequence = last_consumed_sequence + 1
+           AND pending_batch_id IS NOT NULL AND plan_digest IS NOT NULL)),
+    CHECK((owner_token IS NULL AND lease_until IS NULL) OR (owner_token IS NOT NULL AND lease_until IS NOT NULL)),
+    CHECK((manifest_digest IS NULL AND expected_batches IS NULL AND snapshot_id IS NULL)
+       OR (manifest_digest IS NOT NULL AND expected_batches >= 0 AND snapshot_id IS NOT NULL))
 );
-
-CREATE TABLE IF NOT EXISTS eda_entity
-(
-    id              BIGSERIAL PRIMARY KEY,
-    project_code    VARCHAR(128) NOT NULL,
-    entity_type     VARCHAR(64)  NOT NULL, -- REQUIREMENT / TASK
-    instance_key    VARCHAR(128) NOT NULL,
-    scope_key       VARCHAR(256) NOT NULL,
-    stream_key      VARCHAR(128) NOT NULL,
-    container_key   VARCHAR(256) NOT NULL,
-    external_id     VARCHAR(256) NOT NULL,
-    code            VARCHAR(256),
-    title           TEXT,
-    req_ref         VARCHAR(256),
-    status          VARCHAR(64),
-    source_revision BIGINT,
-    source_version  VARCHAR(128),
-    batch_id        BIGINT,
-    raw_json        TEXT         NOT NULL,
-    mapped_json     TEXT         NOT NULL,
-    deleted         BOOLEAN      NOT NULL DEFAULT FALSE,
-    version_seq     INT          NOT NULL DEFAULT 1,
-    updated_at      TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
-    CONSTRAINT uk_eda_entity UNIQUE (project_code, instance_key, scope_key, stream_key, container_key, external_id)
-);
-CREATE INDEX IF NOT EXISTS idx_eda_entity_match
-    ON eda_entity (project_code, entity_type, code);
-
-CREATE TABLE IF NOT EXISTS eda_quality_issue
-(
-    id             BIGSERIAL PRIMARY KEY,
-    project_code   VARCHAR(128) NOT NULL,
-    batch_id       BIGINT,
-    instance_key   VARCHAR(128) NOT NULL,
-    record_ref     VARCHAR(256) NOT NULL,
-    field_path     VARCHAR(256) NOT NULL,
-    expected_type  VARCHAR(64)  NOT NULL,
-    actual_value   TEXT,
-    reason         TEXT         NOT NULL,
-    status         VARCHAR(16)  NOT NULL, -- OPEN / RESOLVED
-    raw_json       TEXT         NOT NULL,
-    created_at     TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS idx_eda_issue_proj
-    ON eda_quality_issue (project_code, id DESC);
-
-CREATE TABLE IF NOT EXISTS eda_relation_rule
-(
-    id               BIGSERIAL PRIMARY KEY,
-    project_code     VARCHAR(128) NOT NULL,
-    rule_key         VARCHAR(128) NOT NULL,
-    name             VARCHAR(256) NOT NULL,
-    from_type        VARCHAR(64)  NOT NULL,
-    to_type          VARCHAR(64)  NOT NULL,
-    relation_type    VARCHAR(128) NOT NULL,
-    cardinality      VARCHAR(16)  NOT NULL, -- 1:N
-    match_from_field VARCHAR(128) NOT NULL,
-    match_to_field   VARCHAR(128) NOT NULL,
-    version          VARCHAR(64)  NOT NULL,
-    active           BOOLEAN      NOT NULL DEFAULT TRUE,
-    created_at       TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
-    CONSTRAINT uk_eda_rule UNIQUE (project_code, rule_key)
+CREATE TABLE IF NOT EXISTS eda_delivery_terminal (
+    lane_id CHAR(64) NOT NULL REFERENCES eda_lane_state(lane_id),
+    delivery_sequence BIGINT NOT NULL,
+    run_id BIGINT NOT NULL,
+    batch_id VARCHAR(128) NOT NULL,
+    kind VARCHAR(16) NOT NULL CHECK(kind IN ('FINISHED','ABORTED')),
+    digest CHAR(64) NOT NULL,
+    receipt_id VARCHAR(128) NOT NULL,
+    PRIMARY KEY(lane_id,delivery_sequence),
+    UNIQUE(run_id),
+    UNIQUE(receipt_id)
 );
 
-CREATE TABLE IF NOT EXISTS eda_relation
-(
-    id             BIGSERIAL PRIMARY KEY,
-    project_code   VARCHAR(128) NOT NULL,
-    relation_type  VARCHAR(128) NOT NULL,
-    from_entity_id BIGINT       NOT NULL,
-    to_entity_id   BIGINT       NOT NULL,
-    origin         VARCHAR(16)  NOT NULL, -- AUTO / LOCKED
-    rule_key       VARCHAR(128) NOT NULL,
-    rule_version   VARCHAR(64)  NOT NULL,
-    active         BOOLEAN      NOT NULL DEFAULT TRUE,
-    created_at     TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
-    expired_at     TIMESTAMP WITH TIME ZONE,
-    CONSTRAINT uk_eda_relation UNIQUE (project_code, relation_type, from_entity_id, to_entity_id)
+
+-- Frozen expected ordinal digests must be verified BEFORE an effect is applied.
+CREATE TABLE IF NOT EXISTS fixture_receiver_expected (
+    lane_id VARCHAR(128) NOT NULL REFERENCES fixture_receiver_lane(lane_id),
+    delivery_sequence BIGINT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+    digest CHAR(64) NOT NULL,
+    PRIMARY KEY (lane_id,delivery_sequence,ordinal)
 );
-CREATE INDEX IF NOT EXISTS idx_eda_relation_from
-    ON eda_relation (project_code, from_entity_id, active);
-CREATE INDEX IF NOT EXISTS idx_eda_relation_to
-    ON eda_relation (project_code, to_entity_id, active);
 
-CREATE TABLE IF NOT EXISTS eda_relation_decision
-(
-    id             BIGSERIAL PRIMARY KEY,
-    project_code   VARCHAR(128) NOT NULL,
-    relation_type  VARCHAR(128) NOT NULL,
-    to_entity_id   BIGINT       NOT NULL,
-    from_entity_id BIGINT       NOT NULL,
-    decision       VARCHAR(16)  NOT NULL, -- LOCK / EXCLUDE
-    actor          VARCHAR(128) NOT NULL,
-    reason         TEXT,
-    active         BOOLEAN      NOT NULL DEFAULT TRUE,
-    created_at     TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
+
+-- Durable plan for the offline fixture pipeline (stable request UUID, exact upload reference).
+CREATE TABLE IF NOT EXISTS eda_fixture_plan (
+    run_id BIGINT PRIMARY KEY REFERENCES extraction_run(id),
+    request_id VARCHAR(128) NOT NULL UNIQUE,
+    request_json TEXT NOT NULL,
+    plan_digest CHAR(64) NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_eda_decision_to
-    ON eda_relation_decision (project_code, to_entity_id, active);
 
 
--- ============================================================================
--- Low-code versioned rule definitions (DRAFT -> PUBLISHED -> rollback via new version)
--- ============================================================================
-
-CREATE TABLE IF NOT EXISTS eda_rule_definition
-(
-    id               BIGSERIAL PRIMARY KEY,
-    project_code     VARCHAR(128) NOT NULL,
-    kind             VARCHAR(32)  NOT NULL, -- MAPPING / RELATION
-    rule_key         VARCHAR(128) NOT NULL, -- req-map / task-map / req-by-task
-    version_no       INT          NOT NULL,
-    version_label    VARCHAR(32)  NOT NULL, -- v1 / v2 / v3 ...
-    status           VARCHAR(16)  NOT NULL, -- DRAFT / PUBLISHED
-    active           BOOLEAN      NOT NULL DEFAULT FALSE,
-    body_json        TEXT         NOT NULL,
-    digest           CHAR(64)     NOT NULL,
-    based_on_version VARCHAR(32),
-    published_by     VARCHAR(128),
-    note             TEXT,
-    created_at       TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
-    published_at     TIMESTAMP WITH TIME ZONE,
-    CONSTRAINT uk_eda_rule_def UNIQUE (project_code, kind, rule_key, version_no)
+-- A service run remains bound to exactly one lane across all attempts and terminal receipts.
+CREATE TABLE IF NOT EXISTS eda_lane_run_binding (
+    run_id BIGINT PRIMARY KEY,
+    lane_id CHAR(64) NOT NULL REFERENCES eda_lane_state(lane_id)
 );
-CREATE INDEX IF NOT EXISTS idx_eda_rule_def_active
-    ON eda_rule_definition (project_code, kind, rule_key, active);
+
+
+-- Compatibility migration for independent resource/relationship change subjects.
+ALTER TABLE external_change ADD COLUMN IF NOT EXISTS target_container_key VARCHAR(512);
+ALTER TABLE external_change ADD COLUMN IF NOT EXISTS relation_direction VARCHAR(32);
+ALTER TABLE external_change ADD COLUMN IF NOT EXISTS relation_id VARCHAR(255);
+ALTER TABLE external_change ADD COLUMN IF NOT EXISTS target_version VARCHAR(128);
+ALTER TABLE external_change ADD COLUMN IF NOT EXISTS target_visibility VARCHAR(16);
+
+
+-- Durable acceptance FIFO; legacy fixture plans without these fields require migration/reacceptance.
+ALTER TABLE eda_lane_state ADD COLUMN IF NOT EXISTS last_accepted_order BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE eda_fixture_plan ADD COLUMN IF NOT EXISTS lane_id CHAR(64);
+ALTER TABLE eda_fixture_plan ADD COLUMN IF NOT EXISTS accepted_order BIGINT;
+CREATE UNIQUE INDEX IF NOT EXISTS uk_fixture_plan_lane_order ON eda_fixture_plan(lane_id,accepted_order);
+
+
+-- Phase ordering for independently staged change subjects, with exclusive keyset pagination.
+ALTER TABLE external_change ADD COLUMN IF NOT EXISTS delivery_phase INTEGER;
+UPDATE external_change SET delivery_phase=CASE WHEN subject_type='RESOURCE' AND change_type='DELETE' THEN 3
+    WHEN subject_type='RESOURCE' THEN 0 WHEN change_type='DELETE' THEN 1 ELSE 2 END WHERE delivery_phase IS NULL;
+ALTER TABLE external_change ALTER COLUMN delivery_phase SET NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_external_change_phase ON external_change(run_id,delivery_phase,id);
+
+
+-- Scoped client idempotency key is not the service's globally generated request UUID.
+CREATE TABLE IF NOT EXISTS eda_request_idempotency (
+    principal_id VARCHAR(128) NOT NULL,
+    operation VARCHAR(64) NOT NULL,
+    lane_id CHAR(64) NOT NULL REFERENCES eda_lane_state(lane_id),
+    client_key_digest CHAR(64) NOT NULL,
+    request_digest CHAR(64) NOT NULL,
+    service_request_id VARCHAR(128) NOT NULL UNIQUE REFERENCES eda_fixture_plan(request_id),
+    run_id BIGINT NOT NULL UNIQUE REFERENCES extraction_run(id),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
+    PRIMARY KEY(principal_id,operation,lane_id,client_key_digest)
+);
+
+
+-- Target attribution for legacy reads: NULL is intentionally denied, not assigned to fixture.
+ALTER TABLE eda_fixture_plan ADD COLUMN IF NOT EXISTS bundle_ref VARCHAR(128);
+ALTER TABLE acquisition_request ADD COLUMN IF NOT EXISTS delivery_target_id VARCHAR(128);
+CREATE INDEX IF NOT EXISTS idx_fixture_plan_bundle ON eda_fixture_plan(bundle_ref);

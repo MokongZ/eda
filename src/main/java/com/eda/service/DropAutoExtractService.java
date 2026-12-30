@@ -54,7 +54,22 @@ public class DropAutoExtractService {
         return out;
     }
 
+    /** Trigger precisely the published upload, never reselect a newer matching scope. */
+    public Map<String, Object> triggerForBatch(Path dropDir, String bundleRef) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (!Boolean.TRUE.equals(props.autoExtract())) {
+            out.put("skipped", "auto-extract disabled");
+            return out;
+        }
+        out.put("results", List.of(triggerOne(dropDir.resolve(bundleRef), bundleRef)));
+        return out;
+    }
+
     private Map<String, Object> triggerOne(Path snapshotDir) {
+        return triggerOne(snapshotDir, null);
+    }
+
+    private Map<String, Object> triggerOne(Path snapshotDir, String bundleRef) {
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("snapshotDir", snapshotDir.getFileName().toString());
         if (!Files.isDirectory(snapshotDir)) {
@@ -73,14 +88,17 @@ public class DropAutoExtractService {
                         props.dataSourceId(),
                         new ExtractionScope(scopeKey),
                         ExtractionType.INCREMENTAL,
-                        TriggerType.DROP);
+                        TriggerType.DROP, bundleRef);
         try {
-            Optional<Long> runId = extractionService.submitIfIdle(request);
-            if (runId.isPresent()) {
-                r.put("runId", runId.get());
-                log.info("[drop] auto-extract triggered: scope={} run={}", scopeKey, runId.get());
+            if(bundleRef!=null) {
+                long runId=extractionService.submit(request);
+                r.put("runId",runId);
+                r.put("status","QUEUED");
+                log.info("[drop] durable upload queued: scope={} run={}",scopeKey,runId);
             } else {
-                r.put("skipped", "another run for scope " + scopeKey + " is in progress");
+                Optional<Long> runId=extractionService.submitIfIdle(request);
+                if(runId.isPresent())r.put("runId",runId.get());
+                else r.put("skipped","another run for scope "+scopeKey+" is in progress");
             }
         } catch (EdaException e) {
             r.put("error", e.getMessage());

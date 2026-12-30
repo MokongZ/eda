@@ -1,6 +1,7 @@
 package com.eda.persistence.mybatis;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.eda.domain.enums.ExtractionStatus;
 import com.eda.domain.enums.ExtractionType;
 import com.eda.domain.enums.TriggerType;
@@ -34,7 +35,20 @@ public class MybatisRunRepository implements RunRepository {
 
     @Override
     public void update(ExtractionRun run) {
-        mapper.updateById(toEntity(run));
+        RunEntity e = toEntity(run);
+        int updated = mapper.update(null, new LambdaUpdateWrapper<RunEntity>()
+                .eq(RunEntity::getId, e.getId())
+                .set(RunEntity::getSnapshotId, e.getSnapshotId())
+                .set(RunEntity::getPreviousSnapshotId, e.getPreviousSnapshotId())
+                .set(RunEntity::getFinishedAt, e.getFinishedAt())
+                .set(RunEntity::getStatus, e.getStatus())
+                .set(RunEntity::getRecordsCreated, e.getRecordsCreated())
+                .set(RunEntity::getRecordsUpdated, e.getRecordsUpdated())
+                .set(RunEntity::getRecordsDeleted, e.getRecordsDeleted())
+                .set(RunEntity::getErrorMessage, e.getErrorMessage()));
+        if (updated != 1) {
+            throw new IllegalStateException("extraction run missing during update");
+        }
     }
 
     @Override
@@ -52,6 +66,33 @@ public class MybatisRunRepository implements RunRepository {
                 .stream()
                 .map(this::toDomain)
                 .toList();
+    }
+
+    @Override
+    public boolean referencesSnapshot(String snapshotId) {
+        return mapper.selectCount(new LambdaQueryWrapper<RunEntity>()
+                .and(w -> w.eq(RunEntity::getSnapshotId, snapshotId)
+                        .or().eq(RunEntity::getPreviousSnapshotId, snapshotId))) > 0;
+    }
+
+    @Override
+    public boolean failRequested(long runId, String message) {
+        return mapper.update(null, new LambdaUpdateWrapper<RunEntity>()
+                .eq(RunEntity::getId, runId)
+                .eq(RunEntity::getStatus, ExtractionStatus.REQUESTED.name())
+                .set(RunEntity::getStatus, ExtractionStatus.FAILED.name())
+                .set(RunEntity::getErrorMessage, message)
+                .set(RunEntity::getFinishedAt, OffsetDateTime.now(ZoneOffset.UTC))) == 1;
+    }
+
+    @Override
+    public boolean compareAndSetStatus(long runId, ExtractionStatus expected, ExtractionStatus next) {
+        return mapper.update(null, new LambdaUpdateWrapper<RunEntity>()
+                .eq(RunEntity::getId, runId)
+                .eq(RunEntity::getStatus, expected.name())
+                .set(RunEntity::getStatus, next.name())
+                .set(RunEntity::getErrorMessage, null)
+                .set(RunEntity::getFinishedAt, null)) == 1;
     }
 
     private RunEntity toEntity(ExtractionRun r) {

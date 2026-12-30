@@ -68,12 +68,12 @@ public class AcquisitionService {
             }
         } catch (EdaException e) {
             outcome = AcquisitionOutcome.FAILED;
-            message = e.getMessage();
-            log.warn("[acquisition] failed (ds={}, scope={}): {}", ds, scope, message);
+            message = "ACQUISITION_FAILED";
+            log.warn("acquisition failed; error type {}",e.getClass().getSimpleName());
         }
 
         AcquisitionRecord record =
-                new AcquisitionRecord(null, ds, scope, triggerType, outcome, runId, message, Instant.now());
+                new AcquisitionRecord(null, ds, scope, triggerType, outcome, runId, message, Instant.now(),"offline-fixture-v1");
         return repository.save(record);
     }
 

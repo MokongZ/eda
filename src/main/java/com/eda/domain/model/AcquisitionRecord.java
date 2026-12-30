@@ -13,4 +13,10 @@ public record AcquisitionRecord(
         AcquisitionOutcome outcome,
         Long runId,
         String message,
-        Instant requestedAt) {}
+        Instant requestedAt,
+        String deliveryTargetId) {
+    public AcquisitionRecord(Long id,String dataSourceId,String scopeKey,TriggerType triggerType,
+                             AcquisitionOutcome outcome,Long runId,String message,Instant requestedAt){
+        this(id,dataSourceId,scopeKey,triggerType,outcome,runId,message,requestedAt,null);
+    }
+}

@@ -58,4 +58,21 @@ class ContentHasherTest {
         assertNotEquals(ContentHasher.hash(base), ContentHasher.hash(modified));
         assertNotEquals(ContentHasher.hash(base), ContentHasher.hash(softDeleted));
     }
+    @Test
+    void nullAndEmptyAreDistinctAndFrameBoundariesCannotCollide() {
+        var a=new ExternalResource("c","id","R",null,"body",null,false,null,null,Map.of(),List.of());
+        var b=new ExternalResource("c","id","R","","body",null,false,null,null,Map.of(),List.of());
+        assertNotEquals(ContentHasher.hash(a),ContentHasher.hash(b));
+        var c=new ExternalResource("c","id","R","x\u001Econtent=y","z",null,false,null,null,Map.of(),List.of());
+        var d=new ExternalResource("c","id","R","x","y\u001Econtent=z",null,false,null,null,Map.of(),List.of());
+        assertNotEquals(ContentHasher.hash(c),ContentHasher.hash(d));
+    }
+    @Test
+    void rejectsUnpairedSurrogatesRatherThanHashingQuestionMark() {
+        String unpaired=String.valueOf((char)0xD800);
+        var resource=new ExternalResource("c","id","R",unpaired,"body",null,false,null,null,Map.of(),List.of());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,()->ContentHasher.hash(resource));
+        var attrs=new ExternalResource("c","id","R","title","body",null,false,null,null,Map.of("x",unpaired),List.of());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,()->ContentHasher.hash(attrs));
+    }
 }

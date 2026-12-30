@@ -24,31 +24,31 @@ public class ApiExceptionHandler {
     public ResponseEntity<Map<String, Object>> handleResponseStatus(
             ResponseStatusException e, HttpServletRequest req) {
         HttpStatus status = HttpStatus.resolve(e.getStatusCode().value());
-        return body(status != null ? status : HttpStatus.INTERNAL_SERVER_ERROR, e.getReason(), req);
+        return body(status != null ? status : HttpStatus.INTERNAL_SERVER_ERROR, "request status: "+(status!=null?status.value():500), req);
     }
 
     @ExceptionHandler(ConcurrentExtractionException.class)
     public ResponseEntity<Map<String, Object>> handleConflict(
             ConcurrentExtractionException e, HttpServletRequest req) {
-        return body(HttpStatus.CONFLICT, e.getMessage(), req);
+        return body(HttpStatus.CONFLICT,"request conflicts with current state",req);
     }
 
     @ExceptionHandler(SnapshotInvalidException.class)
     public ResponseEntity<Map<String, Object>> handleInvalidSnapshot(
             SnapshotInvalidException e, HttpServletRequest req) {
-        return body(HttpStatus.UNPROCESSABLE_ENTITY, e.getMessage(), req);
+        return body(HttpStatus.UNPROCESSABLE_ENTITY,"invalid snapshot",req);
     }
 
     @ExceptionHandler({IllegalArgumentException.class, EdaException.class})
     public ResponseEntity<Map<String, Object>> handleBadRequest(
             RuntimeException e, HttpServletRequest req) {
-        return body(HttpStatus.BAD_REQUEST, e.getMessage(), req);
+        return body(HttpStatus.BAD_REQUEST,"request rejected",req);
     }
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleUnexpected(
             Exception e, HttpServletRequest req) {
-        log.error("unhandled error on {} {}", req.getMethod(), req.getRequestURI(), e);
+        log.error("unhandled API error type {}",e.getClass().getSimpleName());
         return body(HttpStatus.INTERNAL_SERVER_ERROR, "internal server error", req);
     }
 
@@ -58,7 +58,11 @@ public class ApiExceptionHandler {
         out.put("status", status.value());
         out.put("error", status.getReasonPhrase());
         out.put("message", message);
-        out.put("path", req.getRequestURI());
+        out.put("code",switch(status.value()){
+            case 400->"INVALID_REQUEST";case 401->"AUTH_REQUIRED";case 403->"FORBIDDEN";
+            case 404->"NOT_FOUND";case 409->"CONFLICT";case 413->"QUOTA_EXCEEDED";
+            case 422->"INVALID_SNAPSHOT";case 429->"RATE_LIMIT";case 503->"UNAVAILABLE";
+            default->"SERVER_ERROR";});
         return ResponseEntity.status(status).body(out);
     }
 }

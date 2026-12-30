@@ -12,6 +12,9 @@ spring:
       schema-locations: classpath:db/schema.sql
 
 eda:
+  fixture-mode: true
+  security:
+    allow-test-fixture: true
   snapshot:
     store-dir: target/test-work/snapshots
     drop-dir: target/test-work/drop

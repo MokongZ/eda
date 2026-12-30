@@ -1,5 +1,7 @@
 package com.eda.web;
 
+import com.eda.web.security.ApiAccess;
+import com.eda.config.ApiSecurityProperties.Role;
 import com.eda.dto.resp.SnapshotResp;
 import com.eda.service.SnapshotMaintenanceService;
 import org.springframework.http.HttpStatus;
@@ -19,28 +21,40 @@ import java.util.Map;
 public class SnapshotController {
 
     private final SnapshotMaintenanceService service;
+    private final com.eda.service.ExtractionService extraction;
 
-    public SnapshotController(SnapshotMaintenanceService service) {
+    public SnapshotController(SnapshotMaintenanceService service,com.eda.service.ExtractionService extraction) {
         this.service = service;
+        this.extraction=extraction;
     }
 
     @GetMapping
     public List<SnapshotResp> recent(@RequestParam(defaultValue = "20") int limit) {
-        return service.recent(limit).stream().map(SnapshotResp::from).toList();
+        ApiAccess.role(Role.OBSERVER);
+        return service.recent(limit).stream().filter(meta->ApiAccess.visible(meta.dataSourceId(),meta.scopeKey(),target(meta))).map(SnapshotResp::from).toList();
     }
 
     @GetMapping("/{id}")
     public SnapshotResp get(@PathVariable String id) {
-        return service.findById(id)
-                .map(SnapshotResp::from)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "snapshot not found: " + id));
+        ApiAccess.role(Role.OBSERVER);
+        var meta=service.findById(id).orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND,"snapshot not found"));
+        ApiAccess.require(Role.OBSERVER,meta.dataSourceId(),meta.scopeKey(),target(meta));
+        return SnapshotResp.from(meta);
     }
 
     @DeleteMapping("/{id}")
     public Map<String, Object> delete(@PathVariable String id) {
+        ApiAccess.role(Role.MAINTAINER);
+        var meta=service.findById(id).orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND,"snapshot not found"));
+        ApiAccess.require(Role.MAINTAINER,meta.dataSourceId(),meta.scopeKey(),target(meta));
         if (!service.delete(id)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "snapshot not found: " + id);
         }
         return Map.of("deleted", true, "snapshotId", id);
+    }
+    private String target(com.eda.domain.model.SnapshotMeta meta){
+        var owner=extraction.getRun(meta.runId());
+        if(owner==null || !owner.dataSourceId().equals(meta.dataSourceId()) || !owner.scopeKey().equals(meta.scopeKey())) return null;
+        return extraction.targetOf(owner.id()).orElse(null);
     }
 }

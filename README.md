@@ -1,119 +1,164 @@
 # EDA — Engineering Data Acquisition
 
-EDA 的目标是建设面向工程研发的低代码数据集成与关联平台，统一管控多源推拉接入、页面映射、跨系统关联和下游交付。
+EDA is a Java 17 / Spring Boot 3.3 modular engineering-data acquisition engine. It is not a source-of-truth editor and does not write back to external systems.
 
-- [平台定位与最终目标](docs/platform.md)
-- [能力规划与竞品参考](docs/capabilities.md)
-- [实施路线与验收计划](docs/roadmap.md)
-- [P0 总体设计、模拟源与验收记录](docs/p0/README.md)
-- [P0.1 设计加固与回归矩阵](docs/p0.1/README.md)
+**Current release status: offline fixture implementation / production disabled.** This revision implements a durable, scope-bound file acquisition → immutable snapshot → independent resource/relation diff → bounded change staging → transactional receiver fixture → checkpoint pipeline. It also defines the authoritative read-only source and typed value contracts. No actual DOORS 9.6 DXL/OSLC adapter or AirEdge InternalDataReceiver/DataObjectFramework receiver has been verified or enabled. LoggingDelivery is the explicit offline fixture marker; the fixture database receiver provides its own idempotent transaction ledger, not real business writes.
 
-## Current implementation
+Design baseline: [EDA V5 R3 design](https://chatgpt.com/space/page_48cd944eb3c88191b791e7917dfe4eff). The design passed independent Review before implementation. See [packaged design](docs/EDA-V5-R3-design.md) and the [validation and review record](docs/VALIDATION-STATUS.md). Real system acceptance and full build tests are separate gates below.
 
-The current Java 17 / Spring Boot 3.3 engine supports local snapshot ingestion via `/api/drop`, snapshot comparison, checkpoints and replay. Additional sources can implement `DataSourceConnector`. Delivery currently logs changes. The configuration UI and cross-system rule engine are planned.
-
-## Architecture
+## Architecture and semantics
 
 ```text
-  Scheduled / Manual / Drop Trigger
-                 │
-                 ▼
-       AcquisitionService  ──▶  acquisition_request (audit)
-                 │
-                 ▼
-        ExtractionService  ──▶  extraction_run + extraction_checkpoint (optimistic lock)
-                 │
-     ┌───────────┴───────────┐
-     ▼                       ▼
-DataSourceConnector SPI    SnapshotStore (content-addressed, SHA-256)
-  ├─ LocalDropConnector       └─ metadata.json + part_*.json
-  └─ Your custom connectors
-                             │
-                             ▼
-                   SnapshotDiffDetector
-              (streaming merge by containerKey + externalId)
-                             │
-                             ▼
-                  external_change + DeliveryPort SPI
+Authenticated request / configured scheduler / validated Drop ZIP
+  -> durable run + frozen plan + per-lane acceptance order
+  -> exact bound file extraction (offline fixture)
+  -> validated private staging + immutable snapshot publication
+  -> closable sorted resource cursors and two-pointer diff
+  -> independent resource/relationship change records, bounded DB staging
+  -> immutable batch digest manifest and receiver claim/apply/finish
+  -> receiver final receipt + atomic EDA checkpoint/sequence/run success
 ```
 
-### Core Guarantees
-- **Content-addressed immutable snapshots**: identical snapshots are deduplicated; modified content with the same `batchId` gets a derived `batchId-<hash>` without overwriting history.
-- **Snapshot safety**: new bundles must declare `"kind":"FULL","complete":true` in metadata. Empty snapshots, incomplete declarations, inconsistent scopes/counts and DELTA/EVENT inputs fail extraction. Legacy bundles without both fields remain readable but cannot authorize inferred deletes. The default maximum deletion ratio is 0.5 of the previous snapshot (`EDA_MAX_DELETE_RATIO`, range 0–1). A blocked run fails before change persistence and delivery. Check asynchronous run status after upload.
-- **Streaming two-pointer diff**: compares `(containerKey, externalId)` in deterministic order using canonical SHA-256 (`ContentHasher`), excluding volatile timestamps.
-- **Safe checkpointing & replay**: checkpoints only advance on `SUCCEEDED`; failed runs with an ingested snapshot can be replayed via `POST /api/extractions/{id}/replay` without re-querying the source system.
-- **Re-baselining**: deleting a historical snapshot unbinds checkpoints and re-baselines cleanly on the next run (zero false `CREATE` floods).
+- Lane key is (source instance, stable scope, delivery target). The offline target is fixed at `offline-fixture-v1`; target provenance is persisted in plan/lane/acquisition metadata. Unknown historical ownership is denied rather than attributed to the fixture.
 
-## Quick Start
+- Per-lane durable FIFO acceptance and a single unresolved logical batch. Attempt epoch/lease fences stale workers; retry retains the logical batch and expected digest manifest. Nonterminal expired attempts are recoverable. No next batch passes an unresolved batch.
 
-### Prerequisites
-- Java 17+
-- Maven 3.8+
+- Receiver terminal outcomes consume the sequence (FINISHED or ABORTED); only FINISHED advances the successful snapshot/cursor baseline. Local run, lane sequence, receipt and checkpoint update atomically. Receiver result uncertainty is reconciled from immutable receipt.
 
-### Run Locally (H2 embedded, zero setup)
+- Fixture v1 complete inputs are used for snapshot comparisons. The requested INCREMENTAL mode, once initialized, compares two full snapshots; it is not a verified upstream delta cursor. Missing/invalid baseline fails closed instead of silent all-CREATE. Only a trusted future source capability/coverage contract may enable authoritative FULL/DELTA.
+
+- Snapshot ID is an opaque `snap-<sha256>`, not the user batch ID. Digest binds source/scope and exact bytes plus canonical hash version; staging validates strict JSON/counts and identity before atomic publication. Existing hash/source proof is checked on read. Old or missing proof requires explicit migration/rebaseline.
+
+- Resource identity within a source/range is (containerKey, externalId, resourceType). Link identity includes stable link ID where available, direction, type and stable endpoint; duplicate link IDs within one owner observation or ambiguous tuple duplicates are rejected. IN/OUT observations from different owners remain distinct; a real ACL must define canonical business-edge mapping, not blindly double-write. Statistics count **change events**, including independent RESOURCE and RELATION CREATE/UPDATE/DELETE. V1 preserves string attributes; authoritative typed values and absence/null semantics belong to the v2 contract, not silently coerced into v1.
+
+- Staging pages are ordered by resource upsert, link delete, link upsert, resource delete, then row ID. Real source parent/child ordering, source relation completeness and actual receiver graph semantics remain acceptance gates.
+
+- Sort fan-in 16; byte/token-bounded record, 32 MiB/4096-row chunks, staged change batches ≤500 and ≤4 MiB; digest manifest bounded. Quota failure removes only unarmed partial changes; no successful baseline advance. No demonstrated million-record benchmark yet.
+
+## Local build and isolated fixture run
+
+Prerequisites: JDK 17+ and Maven 3.8+; ordinary authorized Maven dependency access. PostgreSQL is the candidate production metadata store; local integration tests default to H2 compatibility mode.
 
 ```bash
-mvn spring-boot:run
+mvn --version
+mvn -B -ntp test
+mvn -B -ntp package
 ```
 
-### Run with PostgreSQL
+Default runtime is not a deployed acquisition service. HTTP binds to loopback by default and authentication denies all principals until configured. Fixture mode is disabled. To run an isolated local fixture, choose a throwaway H2 DB and dedicated directories; do not point it at business-source exports or an existing production volume.
+
+Create a private external YAML configuration (restrict local permissions; do not commit). Store a SHA-256 hex digest of a long secret bearer token generated and kept by the operator; only the digest is configured. Replace every placeholder before startup.
+
+```yaml
+server:
+  address: 127.0.0.1
+  port: 8090
+spring:
+  datasource:
+    url: "jdbc:h2:file:./fixture-db;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH"
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+eda:
+  fixture-mode: true
+  fixture-queue-auto: true
+  security:
+    allow-test-fixture: false
+    tokens:
+      - principal-id: local-fixture-operator
+        sha256: "<64 lowercase hex token digest>"
+        roles: [OBSERVER, INGESTOR, OPERATOR, MAINTAINER]
+        grants:
+          - source: local-drop
+            scope: DEMO
+            target: offline-fixture-v1
+  snapshot:
+    drop-dir: ./fixture-drop
+    store-dir: ./fixture-snapshots
+  schedule:
+    enabled: false
+  change-stage:
+    max-rows: 50000000
+    max-bytes: 2147483648
+    max-batches: 100000
+```
 
 ```bash
-EDA_DB_URL="jdbc:postgresql://127.0.0.1:5432/eda" \
-EDA_DB_DRIVER=org.postgresql.Driver \
-EDA_DB_USER=postgres \
-EDA_DB_PASSWORD=your_password \
-  mvn spring-boot:run
+java -jar target/eda-0.1.0-SNAPSHOT.jar --spring.config.additional-location=file:/path/to/private-local.yml
 ```
 
-### Run Tests
+The only real source in this runtime is LocalDropConnector and its receiver acts only on local fixture event receipts. Other connector/delivery types are refused even with fixture mode on. Plain HTTP is allowed only for authenticated loopback fixture requests; otherwise transport must be secure. The isolated Spring test profile may explicitly enable a synthetic test principal; never run that profile on sensitive or shared data. Do not bind externally, set wildcard grants or publish any real endpoint without a separate security/deployment review.
+
+## DOORS export compatibility (isolated fixture only)
+
+The repository includes a strict read-only GBK TSV converter derived from the authorized doors-demo format. See [DOORS DXL fixture conversion](docs/doors-dxl-fixture.md). The converter refuses incomplete or ambiguous relation identity and does not establish authoritative FULL completion; it is not a live DOORS or AirEdge adapter.
+
+## Example non-sensitive fixture
+
+Bundle ZIP contains exactly one top-level `snapshot_*` folder. The `metadata.json` and contiguous `part_N.json` array files are the v1 fixture contract.
+
+```json
+{"schemaVersion":1,"batchId":"fixture-a","scopeKey":"DEMO","partCount":1,"recordCount":1}
+```
+
+```json
+[{"containerKey":"example-container","externalId":"example-1","resourceType":"Record","title":"Demo","content":"first value","deleted":false,"attributes":{"category":"sample"},"relations":[]}]
+```
+
+Zip the single folder (e.g. `snapshot_demo/metadata.json` and `snapshot_demo/part_0.json`). Set the token in your local shell without embedding it in the artifact or command history as appropriate for your environment.
 
 ```bash
-mvn test
+curl -fsS -H "Authorization: Bearer $EDA_TOKEN" -F file=@fixture-a.zip http://127.0.0.1:8090/api/drop
+curl -fsS -H "Authorization: Bearer $EDA_TOKEN" http://127.0.0.1:8090/api/extractions
 ```
 
-## REST API
+Upload response contains opaque bundleRef, validated file count and the queued runId if auto-extract is enabled. A second ZIP of the same scope with a different valid batch is durably accepted, not dropped when the first run is busy. Read the two run states and audit pages. With a first snapshot of one resource, then a second of the same resource with changed content, expect one CREATE then one UPDATE; third identical snapshot yields zero changes. Failing a source acquisition before snapshot commit can be retried or safely aborted through its pending batch; failed authoritative/real-source operations are not supported here.
 
-| Method | Path | Description |
-|--------|------|-------------|
-| `POST` | `/api/extractions` | Submit an asynchronous extraction run (`202 Accepted`) |
-| `GET` | `/api/extractions` | List recent extraction runs |
-| `GET` | `/api/extractions/{id}` | Query run status and diff statistics |
-| `POST` | `/api/extractions/{id}/replay` | Replay a failed run from its stored snapshot |
-| `GET` | `/api/extractions/{id}/changes` | List `CREATE` / `UPDATE` / `DELETE` changes detected in a run |
-| `POST` | `/api/acquisitions` | Manually trigger acquisition (same code path as scheduler) |
-| `GET` | `/api/acquisitions` | Audit log of scheduled and manual acquisition attempts |
-| `POST` | `/api/drop` | Upload a snapshot `.zip` bundle (zip-slip protected + auto-extract) |
-| `GET` | `/api/snapshots` | List cataloged snapshots |
-| `GET` | `/api/snapshots/{id}` | Get snapshot metadata |
-| `DELETE` | `/api/snapshots/{id}` | Delete snapshot files, catalog row, and unbind checkpoints |
+## REST API and authorization
 
-## Implementing a Custom Connector
+| Method / path | Role | Behavior |
+|---|---|---|
+| POST /api/extractions | INGESTOR | Queue manual fixture run; optional Idempotency-Key |
+| GET /api/extractions | OBSERVER | Recent allowed runs only; each resource ownership checked |
+| GET /api/extractions/{id} | OBSERVER | State and statistics; cross-scope/target or unknown provenance denied |
+| POST /api/extractions/{id}/retry or /replay | OPERATOR | Retry same failed logical run; no snapshot means same frozen plan path |
+| POST /api/extractions/{id}/abort | OPERATOR | Abort failed run only with deterministic receiver terminal proof; uncertain/partial effects require reconciliation |
+| GET /api/extractions/{id}/changes?afterPhase=-1&afterId=0&limit=100 | OBSERVER | Successful finalized audit, max 500, exclusive cursor headers X-Next-Change-Phase and X-Next-Change-Id |
+| POST /api/acquisitions | INGESTOR | Manual trigger, same configured source/scope policy; scheduled triggers distinguish skipped/busy |
+| GET /api/acquisitions | OBSERVER | Filter explicit target and linked run ownership |
+| POST /api/drop | INGESTOR | Check any source/target grant before unpacking, verify actual manifest scope and strict fixture data before publish; one bundle per POST |
+| GET /api/drop | OBSERVER | Only permitted bundle refs tied to valid plans; no filesystem path disclosure |
+| GET /api/snapshots and /api/snapshots/{id} | OBSERVER | Catalog data only, owning run validates scope and target |
+| DELETE /api/snapshots/{id} | MAINTAINER | Only unreferenced permitted snapshot; refuses any run/baseline reference |
 
-Register any Spring `@Component` implementing `com.eda.connector.DataSourceConnector`:
+Every incoming HTTP path is authenticated. An admitted principal needs the role and explicit source/scope/target grant. An unknown or unapproved object's target is not assumed. Errors use public codes, do not expose raw SQL, credentials, available sources or filesystem paths. List filtering is safe but a page of latest global records may contain fewer authorized results; per-grant pagination optimization remains deferred.
 
-```java
-@Component
-public class MyToolConnector implements DataSourceConnector {
-    @Override public String dataSourceId() { return "my-tool-prod"; }
-    @Override public String sourceSystem() { return "my-tool"; }
-    @Override public AccessMode accessMode() { return AccessMode.API; }
+**HTTP idempotency boundary:** `POST /api/extractions` supports stable client Idempotency-Key scoped by authenticated principal, operation and durable lane, with request-body digest checked under FIFO lock. Same scope/key/body returns the same service UUID-associated run; same scope/key with different body returns 409; a different principal or lane is independent. `retry/replay/abort` are bound to run identity and receiver protocol, not arbitrary client HTTP keys; exact repeat HTTP response is not guaranteed (may return current state or 409). Do not assume an Idempotency-Key on `/api/drop` or `/api/acquisitions` provides deduplication: each such POST can submit a separate fixture request. A separate endpoint-specific key contract and tests are required before production. No real business receiver is connected.
 
-    @Override
-    public ExtractionTask startExtraction(ExtractionRequest request, long runId) {
-        // Fetch resources from your external system and write them with SnapshotRawWriter.write(...)
-    }
-    // ...
-}
-```
+## Database, migration and operational safety
 
-Spring automatically registers your bean into `DataSourceConnectorRegistry`.
+Current metadata is in extraction_run, snapshot, extraction_checkpoint, acquisition_request and external_change plus durable fixture plan, lane/terminal request and receiver fixture tables. The development SQL is idempotent CREATE IF NOT EXISTS and compatibility ALTER scripts. This is not a fully versioned production migration system. Do not apply it to an existing production database as a one-step upgrade.
 
-## Database Schema (5 Core Tables)
+Before migration: stop fixture workers, retain immutable snapshot volume and DB backup, record SHA/version, export source/scope/target associations and unresolved batches, confirm existing terminal ledgers and actual receiver state. Legacy snapshot directories without source proof or current canonical hash version, old plans with no lane/order/target association, and incomplete pre-manifest receiver ledgers are explicitly unverified. They must be restored, migrated and independently reconciled, or new isolated fixture storage created. Never delete an existing successful baseline and treat the scope as NEW; never generate a synthetic terminal receipt or reset delivery sequence to make a failed ledger disappear. No automatic migration of pre-existing real source or receiver data is included.
 
-Defined in `src/main/resources/db/schema.sql` (idempotent, PostgreSQL 15+ and H2 PG mode compatible):
-1. `extraction_run` — Run lifecycle state machine and change counts
-2. `snapshot` — Immutable snapshot catalog and content checksums
-3. `extraction_checkpoint` — Per-`(data_source_id, scope_key, access_mode)` baseline & concurrency lock
-4. `external_change` — Audited resource/relation change stream
-5. `acquisition_request` — Scheduled/manual trigger audit log
+Validate managed PostgreSQL on a separate environment: migration transaction/rollback and reference integrity; lease and crash recovery; receiver confirmation lost response and abort-before-claim; quotas, disk pressure, auth attribution, stable digest and paging, actual restart. Single-JVM fixture snapshot publication/cleanup is protected by a shared lifecycle lock; multi-process production storage/DB garbage collection still needs a durable coordinated policy. Per-run resource quotas are configured, shared DB/volume budget and production SLO remain subject to real load tests. Do not claim the current fixture is HA or unlimited.
+
+## Validation and real-system acceptance gates
+
+Implemented tests cover strict fixture metadata/identity and malformed/oversized JSON, snapshot isolation/corruption and immutability, canonical hash/relations, upload path and ZIP limits, FIFO/owner lease late claim and recovery, duplicate change/batch digest and terminal receipt consistency, quota cleanup and normal/aborted checkpoints, frozen-plan tamper, authenticated endpoint grants and extraction submit idempotency. The source and typed-value contract tests exercise completeness, authorization/permission-consistency requirements, source cursor capability, part digest and canonical typing. Test classes are in src/test/java.
+
+**Evidence status when handed off:** the independent reviewers inspected staged implementation and defects were repaired; selected pure-Java logic compiled/executed with available JDK 21 compiler in the cloud. Full Maven dependency resolution/build and DB/API regression execution were blocked by network policy, so these integration tests are not represented as passed. No production deployment or real source SDK connection was attempted. See the separate implementation/review record for current detailed findings. Actual Java 17, H2 and PostgreSQL test results, failure-injection runs and million-record benchmark remain required.
+
+The original V5 goal remains:
+
+1. Authorized non-sensitive DOORS 9.6 test Module: confirm read-only permissions, legitimate DXL full extraction, completeness for Requirement, dynamic Attribute, Link, parent/relationship and deletion semantics. Compare independently checked snapshots A/B plus repeated B. Do not infer completeness from count/hash or export success alone.
+
+2. Tie real source contract to authenticated evidence, exact plan and consistent read boundary; prove coverage of declared objects/relations and actual raw records/digests; old v1 fixture ZIP and synthetic receipt are insufficient. Real adapter and authoritative v2 parser are not present in this repo.
+
+3. Obtain actual AirEdge InternalDataReceiver / DataObjectFramework SDK contract, mapping and permission model. Receiver-side atomic transactional event/sequence/fence, expected-batch validation, query/replay receipt and cancel/abort semantics must be verified before enabling any business writes. Test the actual internal state against snapshots and relationships. EDA must not directly write internal business tables. Current local fixture receiver is not a substitute for this test.
+
+4. Verify failure/restart/resume, lost acknowledgments, stale worker, mapping/scope/target generation migration, overlap restrictions, production security/rate/disk controls and actual load. Complete all unverified contract integration and operational gaps before release. Configuring a token or enabling fixture mode will not instantiate a real production adapter.
+
+5. Only then evaluate same test Module with OSLC against validated DXL full results; if authoritative cursor/deletion/coverage cannot be proven, keep complete snapshot path. No unverified external SDK calls, no source writeback and no silent checkpoint advance.
+
+The handoff is a source-level, offline-capable implementation and explicit remaining acceptance gates, not a promise that all production goals are implemented or tested.

@@ -14,4 +14,12 @@ public interface RunRepository {
     Optional<ExtractionRun> findById(long id);
 
     List<ExtractionRun> recent(int limit);
+
+    boolean referencesSnapshot(String snapshotId);
+
+    /** Conditional failure of a still-queued request, never overwrite another worker's terminal result. */
+    boolean failRequested(long runId, String message);
+
+    boolean compareAndSetStatus(long runId, com.eda.domain.enums.ExtractionStatus expected,
+                                com.eda.domain.enums.ExtractionStatus next);
 }

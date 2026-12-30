@@ -21,6 +21,21 @@ class SnapshotDiffDetectorTest {
     }
 
     @Test
+    void sameExternalIdOfDifferentTypesIsDistinct() {
+        var requirement = res("c", "id", "body");
+        var module = new ExternalResource("c", "id", "Module", "id", "body", null, false,
+                null, null, Map.of(), List.of());
+        List<ExternalResource> prev = new ArrayList<>(List.of(requirement, module));
+        prev.sort(SnapshotDiffDetector.IDENTITY_ORDER);
+        var changes = new ArrayList<ExternalChange>();
+        var stats = detector.detect(prev.iterator(), List.of(requirement).iterator(), changes::add);
+        assertEquals(1, stats.deleted());
+        assertEquals(0, stats.created());
+        assertEquals(0, stats.updated());
+        assertEquals("Module", changes.get(0).resourceType());
+    }
+
+    @Test
     void detectsCreateUpdateDeleteAcrossContainersWithoutCollision() {
         List<ExternalResource> prev = new ArrayList<>(List.of(
                 res("proj-a", "1", "unchanged"),

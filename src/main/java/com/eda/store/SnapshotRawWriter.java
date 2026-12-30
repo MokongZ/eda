@@ -34,8 +34,6 @@ public final class SnapshotRawWriter {
             Map<String, Object> md = new LinkedHashMap<>();
             md.put("batchId", batchId);
             md.put("scopeKey", scopeKey);
-            md.put("kind", "FULL");
-            md.put("complete", true);
             md.put("recordCount", resources.size());
             md.put("partCount", partCount);
             MAPPER.writeValue(outputDir.resolve(LocalSnapshotStore.METADATA).toFile(), md);

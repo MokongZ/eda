@@ -1,6 +1,7 @@
 package com.eda.service;
 
 import com.eda.config.SnapshotProperties;
+import com.eda.exception.ConcurrentExtractionException;
 import com.eda.connector.drop.LocalDropConnector;
 import com.eda.domain.enums.ExtractionStatus;
 import com.eda.domain.enums.ExtractionType;
@@ -23,6 +24,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @SpringBootTest
 @ActiveProfiles("test")
@@ -31,6 +33,7 @@ class ExtractionServiceTest {
     @Autowired private ExtractionService extractionService;
     @Autowired private SnapshotMaintenanceService maintenanceService;
     @Autowired private SnapshotProperties snapshotProperties;
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     private static ExternalResource res(String container, String id, String body) {
         return new ExternalResource(
@@ -38,7 +41,7 @@ class ExtractionServiceTest {
     }
 
     @Test
-    void fullThenIncrementalDiffThenRebaselineAfterDelete() throws Exception {
+    void fullThenIncrementalDiffRetainsSuccessfulBaseline() throws Exception {
         String scope = "SCOPE-" + UUID.randomUUID().toString().substring(0, 8);
         Path dropDir = Path.of(snapshotProperties.dropDir()).toAbsolutePath();
 
@@ -85,8 +88,8 @@ class ExtractionServiceTest {
         List<ExternalChange> changes = extractionService.changesOf(run2.id());
         assertEquals(3, changes.size());
 
-        // 3. Delete snapshot2 -> unbinds checkpoint -> next run acts as fresh FULL baseline
-        maintenanceService.delete(run2.snapshotId());
+        // 3. Successful baseline is protected from deletion.
+        assertThrows(ConcurrentExtractionException.class, () -> maintenanceService.delete(run2.snapshotId()));
         Thread.sleep(20);
         Path snap3 = dropDir.resolve("snapshot_" + scope + "_3");
         SnapshotRawWriter.write(
@@ -101,28 +104,31 @@ class ExtractionServiceTest {
                                 TriggerType.MANUAL));
 
         assertEquals(ExtractionStatus.SUCCEEDED, run3.status());
-        assertEquals(ExtractionType.FULL, run3.extractionType());
-        assertEquals(1, run3.recordsCreated());
+        assertEquals(ExtractionType.INCREMENTAL, run3.extractionType());
+        assertEquals(0, run3.recordsCreated());
+        assertEquals(1, run3.recordsDeleted());
+        var lane = new JdbcLaneCoordinator.LaneKey(LocalDropConnector.DEFAULT_DATA_SOURCE_ID,scope,"offline-fixture-v1");
+        assertEquals(3L,jdbc.queryForObject("SELECT last_consumed_sequence FROM eda_lane_state WHERE lane_id=?",Long.class,lane.id()));
+        assertEquals(3L,jdbc.queryForObject("SELECT baseline_sequence FROM fixture_receiver_lane WHERE lane_id=?",Long.class,lane.id()));
+        assertEquals(3L,jdbc.queryForObject("SELECT COUNT(*) FROM eda_delivery_terminal WHERE lane_id=?",Long.class,lane.id()));
     }
 
     @Test
-    void excessiveDeletionCannotPublishOrAdvanceBaseline() throws Exception {
-        String scope = "guard-" + UUID.randomUUID();
-        Path dir = Path.of(snapshotProperties.dropDir(), "snapshot_" + scope);
-        var request = new ExtractionRequest(LocalDropConnector.DEFAULT_DATA_SOURCE_ID,
-                new ExtractionScope(scope), ExtractionType.INCREMENTAL, TriggerType.MANUAL);
-        var rows = List.of(res("c", "1", "x"), res("c", "2", "x"), res("c", "3", "x"));
-        SnapshotRawWriter.write(dir, scope + "-a", scope, rows, 10);
-        var baseline = extractionService.execute(request);
-        assertEquals(ExtractionStatus.SUCCEEDED, baseline.status());
-        SnapshotRawWriter.write(dir, scope + "-b", scope, rows.subList(0, 1), 10);
-        var blocked = extractionService.execute(request);
-        assertEquals(ExtractionStatus.FAILED, blocked.status());
-        assertEquals(List.of(), extractionService.changesOf(blocked.id()));
-        SnapshotRawWriter.write(dir, scope + "-c", scope, rows.subList(0, 2), 10);
-        var recovered = extractionService.execute(request);
-        assertEquals(ExtractionStatus.SUCCEEDED, recovered.status());
-        assertEquals(baseline.snapshotId(), recovered.previousSnapshotId());
-        assertEquals(1, recovered.recordsDeleted());
+    void missingSnapshotCanBeAbortedWithoutAdvancingBaseline() {
+        String scope="MISSING-"+UUID.randomUUID();
+        var request=new ExtractionRequest(LocalDropConnector.DEFAULT_DATA_SOURCE_ID,new ExtractionScope(scope),ExtractionType.FULL,TriggerType.MANUAL);
+        var failed=extractionService.execute(request);
+        assertEquals(ExtractionStatus.FAILED,failed.status());
+        var aborted=extractionService.abortFailed(failed.id());
+        assertEquals(ExtractionStatus.CANCELLED,aborted.status());
+        var lane=new JdbcLaneCoordinator.LaneKey(LocalDropConnector.DEFAULT_DATA_SOURCE_ID,scope,"offline-fixture-v1");
+        assertEquals(1L,jdbc.queryForObject("SELECT last_consumed_sequence FROM eda_lane_state WHERE lane_id=?",Long.class,lane.id()));
+        assertEquals(0L,jdbc.queryForObject("SELECT last_baseline_sequence FROM eda_lane_state WHERE lane_id=?",Long.class,lane.id()));
+        Path raw=Path.of(snapshotProperties.dropDir()).toAbsolutePath().resolve("snapshot_"+scope);
+        SnapshotRawWriter.write(raw,"later",scope,List.of(res("m","R","new")),10);
+        var later=extractionService.execute(request);
+        assertEquals(ExtractionStatus.SUCCEEDED,later.status());
+        assertEquals(1,later.recordsCreated());
+        assertEquals(2L,jdbc.queryForObject("SELECT last_baseline_sequence FROM eda_lane_state WHERE lane_id=?",Long.class,lane.id()));
     }
 }

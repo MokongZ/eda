@@ -3,6 +3,7 @@ package com.eda.connector.drop;
 import com.eda.connector.DataSourceConnector;
 import com.eda.domain.enums.AccessMode;
 import com.eda.domain.model.ExtractionRequest;
+import com.eda.domain.model.ExtractionScope;
 import com.eda.domain.model.ExtractionTask;
 import com.eda.exception.EdaException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -10,6 +11,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
@@ -53,7 +55,9 @@ public class LocalDropConnector implements DataSourceConnector {
     @Override
     public ExtractionTask startExtraction(ExtractionRequest request, long runId) {
         String requestedScope = request.scope().scopeKey();
-        Path matched = findLatestMatching(requestedScope);
+        Path matched = request.dropBundleRef() == null
+                ? findLatestMatching(requestedScope)
+                : findBound(request.dropBundleRef(), requestedScope);
         return ExtractionTask.ready("drop-" + runId, dataSourceId, matched);
     }
 
@@ -72,20 +76,34 @@ public class LocalDropConnector implements DataSourceConnector {
         // nothing to cancel for local drop
     }
 
+    private Path findBound(String bundleRef, String scopeKey) {
+        if (!bundleRef.matches("snapshot_upload_[a-f0-9]{32}")) {
+            throw new EdaException("invalid bound bundle reference");
+        }
+        Path root = dropDir.toAbsolutePath().normalize();
+        Path directory = root.resolve(bundleRef);
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isRegularFile(directory.resolve("metadata.json"), LinkOption.NOFOLLOW_LINKS)
+                || !scopeKey.equals(readScopeKeyOf(directory, mapper))) {
+            throw new EdaException("bound drop bundle is missing or scope differs");
+        }
+        return directory;
+    }
+
     private Path findLatestMatching(String requestedScope) {
         if (!Files.isDirectory(dropDir)) {
-            throw new EdaException("drop directory does not exist: " + dropDir);
+            throw new EdaException("fixture drop unavailable");
         }
         List<Path> candidates;
         try (Stream<Path> s = Files.list(dropDir)) {
             candidates =
-                    s.filter(Files::isDirectory)
+                    s.filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS))
                             .filter(p -> p.getFileName().toString().startsWith("snapshot_"))
-                            .filter(p -> Files.isRegularFile(p.resolve("metadata.json")))
+                            .filter(p -> Files.isRegularFile(p.resolve("metadata.json"), LinkOption.NOFOLLOW_LINKS))
                             .sorted(Comparator.comparing(LocalDropConnector::lastModifiedSafe).reversed())
                             .toList();
         } catch (IOException e) {
-            throw new EdaException("cannot scan drop directory: " + dropDir, e);
+            throw new EdaException("cannot scan fixture drop",e);
         }
 
         for (Path dir : candidates) {
@@ -95,23 +113,12 @@ public class LocalDropConnector implements DataSourceConnector {
             }
         }
 
-        String available =
-                candidates.stream()
-                        .map(p -> p.getFileName() + "(scopeKey=" + readScopeKeyOf(p, mapper) + ")")
-                        .toList()
-                        .toString();
-        throw new EdaException(
-                "no dropped snapshot matches scopeKey='"
-                        + requestedScope
-                        + "' in "
-                        + dropDir
-                        + "; available="
-                        + available);
+        throw new EdaException("fixture bundle unavailable for requested scope");
     }
 
     public static String readScopeKeyOf(Path snapshotDir, ObjectMapper mapper) {
         Path md = snapshotDir.resolve("metadata.json");
-        if (!Files.isRegularFile(md)) {
+        if (!Files.isRegularFile(md, LinkOption.NOFOLLOW_LINKS)) {
             return null;
         }
         try {
@@ -123,8 +130,11 @@ public class LocalDropConnector implements DataSourceConnector {
             if (scopeNode == null || scopeNode.isNull()) {
                 return null;
             }
-            String v = scopeNode.asText("").trim();
-            return v.isEmpty() ? null : v;
+            if (!scopeNode.isTextual()) {
+                return null;
+            }
+            String v = scopeNode.asText("");
+            return ExtractionScope.isCanonical(v) ? v : null;
         } catch (IOException e) {
             return null;
         }

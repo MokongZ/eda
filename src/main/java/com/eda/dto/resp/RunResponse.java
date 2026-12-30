@@ -39,7 +39,7 @@ public record RunResponse(
                 r.recordsCreated(),
                 r.recordsUpdated(),
                 r.recordsDeleted(),
-                r.errorMessage());
+                r.errorMessage()==null?null:"FIXTURE_EXECUTION_FAILED");
     }
 
     public static List<RunResponse> from(List<ExtractionRun> runs) {

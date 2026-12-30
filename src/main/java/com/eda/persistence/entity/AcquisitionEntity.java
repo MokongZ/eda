@@ -18,5 +18,6 @@ public class AcquisitionEntity {
     private String outcome;
     private Long runId;
     private String message;
+    private String deliveryTargetId;
     private OffsetDateTime requestedAt;
 }

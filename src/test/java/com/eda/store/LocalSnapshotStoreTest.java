@@ -35,15 +35,15 @@ class LocalSnapshotStoreTest {
 
         SnapshotMeta m1 = store.ingest(raw1, 1L, "ds", "SCOPE-A");
         SnapshotMeta m1Again = store.ingest(raw1, 2L, "ds", "SCOPE-A");
-        assertEquals("batch-1", m1.snapshotId());
+        assertTrue(m1.snapshotId().matches("snap-[0-9a-f]{64}"));
         assertEquals(m1.snapshotId(), m1Again.snapshotId());
 
         // Different content with same batchId gets derived id
         Path raw2 = tempDir.resolve("raw2");
         SnapshotRawWriter.write(raw2, "batch-1", "SCOPE-A", List.of(res("c1", "1", "changed")), 10);
         SnapshotMeta m2 = store.ingest(raw2, 3L, "ds", "SCOPE-A");
-        assertNotEquals("batch-1", m2.snapshotId());
-        assertTrue(m2.snapshotId().startsWith("batch-1-"));
+        assertNotEquals(m1.snapshotId(), m2.snapshotId());
+        assertTrue(m2.snapshotId().matches("snap-[0-9a-f]{64}"));
 
         // Deterministic ordering
         List<ExternalResource> loaded = new ArrayList<>();
@@ -57,6 +57,100 @@ class LocalSnapshotStoreTest {
     }
 
     @Test
+    void isolatesSourcesAndNeverRewritesPublishedBytes() throws Exception {
+        LocalSnapshotStore store = new LocalSnapshotStore(tempDir.resolve("store"));
+        Path raw = tempDir.resolve("raw");
+        SnapshotRawWriter.write(raw, "shared-batch", "A", List.of(res("c", "1", "body")), 1);
+        SnapshotMeta a = store.ingest(raw, 1L, "source-a", "A");
+        Path part = store.location(a.snapshotId()).resolve("part_0.json");
+        Files.setLastModifiedTime(part, java.nio.file.attribute.FileTime.fromMillis(123456789));
+        var timeBefore = Files.getLastModifiedTime(part);
+        byte[] bytesBefore = Files.readAllBytes(part);
+        SnapshotMeta a2 = store.ingest(raw, 2L, "source-a", "A");
+        SnapshotMeta b = store.ingest(raw, 3L, "source-b", "A");
+        assertEquals(a.snapshotId(), a2.snapshotId());
+        assertEquals(timeBefore, Files.getLastModifiedTime(part));
+        org.junit.jupiter.api.Assertions.assertArrayEquals(bytesBefore, Files.readAllBytes(part));
+        assertNotEquals(a.snapshotId(), b.snapshotId());
+    }
+
+    @Test
+    void rejectsWrongScopeAndUnexpectedEntries() throws Exception {
+        LocalSnapshotStore store = new LocalSnapshotStore(tempDir.resolve("store"));
+        Path raw = tempDir.resolve("raw");
+        SnapshotRawWriter.write(raw, "../untrusted-batch", "A", List.of(res("c", "1", "body")), 1);
+        assertThrows(SnapshotInvalidException.class, () -> store.ingest(raw, 1L, "ds", "B"));
+        Files.writeString(raw.resolve("unexpected.json"), "{}");
+        assertThrows(SnapshotInvalidException.class, () -> store.ingest(raw, 2L, "ds", "A"));
+        try (var children = Files.list(tempDir.resolve("store"))) {
+            assertFalse(children.anyMatch(p -> p.getFileName().toString().startsWith("snap-")
+                    || p.getFileName().toString().startsWith(".stage-")));
+        }
+        assertThrows(SnapshotInvalidException.class, () -> store.location("../outside"));
+    }
+
+    @Test
+    void duplicateIdentityAcrossPartsIsRejected() {
+        LocalSnapshotStore store = new LocalSnapshotStore(tempDir.resolve("store"));
+        Path raw = tempDir.resolve("raw");
+        SnapshotRawWriter.write(raw, "batch", "A",
+                List.of(res("c", "1", "first"), res("c", "1", "second")), 1);
+        assertThrows(SnapshotInvalidException.class, () -> store.ingest(raw, 1L, "ds", "A"));
+    }
+
+    @Test
+    void requiresExplicitIntegralCountsAndRejectsAmbiguousJson() throws Exception {
+        var store = new LocalSnapshotStore(tempDir.resolve("store"));
+        Path raw = tempDir.resolve("empty");
+        SnapshotRawWriter.write(raw, "empty", "A", List.of(), 10);
+        var valid = store.ingest(raw, 1, "ds", "A");
+        assertEquals(0, valid.resourceCount());
+        assertTrue(store.exists(valid.snapshotId()));
+        for (String invalid : List.of(
+                "{\"batchId\":\"x\",\"scopeKey\":\"A\",\"partCount\":0}",
+                "{\"batchId\":\"x\",\"scopeKey\":\"A\",\"partCount\":null,\"recordCount\":0}",
+                "{\"batchId\":\"x\",\"scopeKey\":\"A\",\"partCount\":0.0,\"recordCount\":0}",
+                "{\"batchId\":\"x\",\"scopeKey\":\"A\",\"partCount\":0,\"recordCount\":\"0\"}",
+                "{\"batchId\":\"x\",\"scopeKey\":\"A\",\"partCount\":0,\"recordCount\":0,\"recordCount\":0}",
+                "{\"batchId\":\"x\",\"scopeKey\":\"A\",\"partCount\":0,\"recordCount\":0} {}")) {
+            Files.writeString(raw.resolve("metadata.json"), invalid);
+            assertThrows(SnapshotInvalidException.class, () -> store.ingest(raw, 2, "ds", "A"));
+        }
+    }
+
+    @Test
+    void committedSnapshotCorruptionFailsClosed() throws Exception {
+        var store = new LocalSnapshotStore(tempDir.resolve("store"));
+        Path raw = tempDir.resolve("raw");
+        SnapshotRawWriter.write(raw, "batch", "A", List.of(res("c", "1", "body")), 1);
+        var meta = store.ingest(raw, 1, "ds", "A");
+        Path part = store.location(meta.snapshotId()).resolve("part_0.json");
+        String original = Files.readString(part);
+        Files.writeString(part, original.replace("body", "bOdy"));
+        assertThrows(SnapshotInvalidException.class, () -> store.resources(meta.snapshotId()));
+        assertThrows(SnapshotInvalidException.class, () -> store.exists(meta.snapshotId()));
+        Files.writeString(part, original);
+        assertTrue(store.exists(meta.snapshotId()));
+        Path marker = store.location(meta.snapshotId()).resolve(".content-fingerprint");
+        String originalMarker = Files.readString(marker);
+        Files.writeString(marker, "invalid");
+        assertThrows(SnapshotInvalidException.class, () -> store.exists(meta.snapshotId()));
+        Files.writeString(marker, originalMarker);
+        Files.delete(part);
+        assertThrows(SnapshotInvalidException.class, () -> store.exists(meta.snapshotId()));
+    }
+
+    @Test
+    void legacySnapshotIsExplicitlyRejectedWithoutRebaseline() throws Exception {
+        var store = new LocalSnapshotStore(tempDir.resolve("store"));
+        Path legacy = store.location("历史 快照");
+        Files.createDirectories(legacy);
+        var e = assertThrows(SnapshotInvalidException.class, () -> store.exists("历史 快照"));
+        assertTrue(e.getMessage().contains("migration"));
+        assertThrows(SnapshotInvalidException.class, () -> store.location("../outside"));
+    }
+
+    @Test
     void rejectsRecordCountMismatch() throws Exception {
         LocalSnapshotStore store = new LocalSnapshotStore(tempDir.resolve("store"));
         Path raw = tempDir.resolve("bad");
@@ -66,40 +160,5 @@ class LocalSnapshotStoreTest {
                 "{\"batchId\":\"bad-batch\",\"scopeKey\":\"SCOPE-A\",\"recordCount\":99,\"partCount\":1}");
 
         assertThrows(SnapshotInvalidException.class, () -> store.ingest(raw, 1L, "ds", "SCOPE-A"));
-    }
-
-    @Test
-    void rejectsEmptyPartialAndNonSnapshotInputs() throws Exception {
-        var store = new LocalSnapshotStore(tempDir.resolve("store"));
-        Path raw = tempDir.resolve("raw");
-        SnapshotRawWriter.write(raw, "empty", "A", List.of(), 1);
-        assertThrows(SnapshotInvalidException.class, () -> store.ingest(raw, 1, "ds", "A"));
-        SnapshotRawWriter.write(raw, "input", "A", List.of(res("c", "1", "a")), 1);
-        assertThrows(SnapshotInvalidException.class, () -> store.ingest(raw, 1, "ds", "B"));
-        var mapper = LocalSnapshotStore.defaultMapper();
-        var file = raw.resolve("metadata.json").toFile();
-        var meta = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(file);
-        for (String kind : List.of("DELTA", "EVENT", "unknown")) {
-            mapper.writeValue(file, meta.put("kind", kind));
-            assertThrows(SnapshotInvalidException.class, () -> store.ingest(raw, 1, "ds", "A"));
-        }
-        mapper.writeValue(file, meta.put("kind", "FULL").put("complete", false));
-        assertThrows(SnapshotInvalidException.class, () -> store.ingest(raw, 1, "ds", "A"));
-        mapper.writeValue(file, meta.put("complete", true));
-        Files.writeString(raw.resolve("part_1.json"), "[]");
-        assertThrows(SnapshotInvalidException.class, () -> store.ingest(raw, 1, "ds", "A"));
-    }
-
-    @Test
-    void legacyInputCannotAuthorizeInferredDeletes() throws Exception {
-        var store = new LocalSnapshotStore(tempDir.resolve("store"));
-        Path raw = tempDir.resolve("legacy");
-        SnapshotRawWriter.write(raw, "old", "A", List.of(res("c", "1", "a")), 1);
-        Files.writeString(raw.resolve("metadata.json"), """
-                {"batchId":"old","scopeKey":"A","recordCount":1,"partCount":1}
-                """);
-        store.ingest(raw, 1, "ds", "A");
-        assertTrue(store.resources("old").hasNext());
-        assertThrows(SnapshotInvalidException.class, () -> store.validateDeletions("old", "old", 1, 1));
     }
 }

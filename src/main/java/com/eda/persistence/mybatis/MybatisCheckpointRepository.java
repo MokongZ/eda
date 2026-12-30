@@ -8,6 +8,7 @@ import com.eda.domain.model.ExtractionCheckpoint;
 import com.eda.persistence.CheckpointRepository;
 import com.eda.persistence.entity.CheckpointEntity;
 import com.eda.persistence.mapper.CheckpointMapper;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
@@ -46,6 +47,64 @@ public class MybatisCheckpointRepository implements CheckpointRepository {
         } else {
             mapper.updateById(e);
         }
+    }
+
+    @Override
+    public Optional<ExtractionCheckpoint> claim(String dataSourceId, String scopeKey, AccessMode mode, long runId) {
+        ensureExists(dataSourceId,scopeKey,mode);
+        return claimExisting(dataSourceId,scopeKey,mode,runId);
+    }
+
+    @Override
+    public void ensureExists(String dataSourceId,String scopeKey,AccessMode mode) {
+        if (findBy(dataSourceId, scopeKey, mode).isEmpty()) {
+            try {
+                save(new ExtractionCheckpoint(dataSourceId, scopeKey, mode));
+            } catch (DuplicateKeyException race) {
+                // A concurrent worker initialized the unique checkpoint row.
+                // Claim is invoked outside a surrounding transaction.
+            }
+        }
+    }
+
+    @Override
+    public Optional<ExtractionCheckpoint> claimExisting(String dataSourceId,String scopeKey,AccessMode mode,long runId) {
+        int updated = mapper.update(null, new LambdaUpdateWrapper<CheckpointEntity>()
+                .eq(CheckpointEntity::getDataSourceId, dataSourceId)
+                .eq(CheckpointEntity::getScopeKey, scopeKey)
+                .eq(CheckpointEntity::getAccessMode, mode.name())
+                .eq(CheckpointEntity::getStatus, "IDLE")
+                .set(CheckpointEntity::getStatus, "RUNNING")
+                .set(CheckpointEntity::getLastRunId, runId)
+                .set(CheckpointEntity::getErrorMessage, null)
+                .set(CheckpointEntity::getUpdatedAt, OffsetDateTime.now(ZoneOffset.UTC)));
+        return updated == 1 ? findBy(dataSourceId, scopeKey, mode) : Optional.empty();
+    }
+
+    @Override
+    public boolean saveOwned(ExtractionCheckpoint cp, long runId) {
+        return mapper.update(null, new LambdaUpdateWrapper<CheckpointEntity>()
+                .eq(CheckpointEntity::getId, cp.id())
+                .eq(CheckpointEntity::getLastRunId, runId)
+                .eq(CheckpointEntity::getStatus, "RUNNING")
+                .set(CheckpointEntity::getLastSuccessSnapshotId, cp.lastSuccessSnapshotId())
+                .set(CheckpointEntity::getLastAttemptedSnapshotId, cp.lastAttemptedSnapshotId())
+                .set(CheckpointEntity::getStatus, cp.status())
+                .set(CheckpointEntity::getErrorMessage, cp.errorMessage())
+                .set(CheckpointEntity::getPosition, cp.position())
+                .set(CheckpointEntity::getUpdatedAt, OffsetDateTime.now(ZoneOffset.UTC))) == 1;
+    }
+
+    @Override
+    public Optional<ExtractionCheckpoint> adoptRunning(String source,String scope,AccessMode mode,long runId) {
+        return findBy(source,scope,mode).filter(cp->cp.isRunning() && java.util.Objects.equals(cp.lastRunId(),runId));
+    }
+
+    @Override
+    public boolean referencesSnapshot(String snapshotId) {
+        return mapper.selectCount(new LambdaQueryWrapper<CheckpointEntity>()
+                .and(w -> w.eq(CheckpointEntity::getLastSuccessSnapshotId, snapshotId)
+                        .or().eq(CheckpointEntity::getLastAttemptedSnapshotId, snapshotId))) > 0;
     }
 
     @Override

@@ -11,6 +11,7 @@ public class ChangeEntity {
     @TableId(type = IdType.AUTO)
     private Long id;
     private Long runId;
+    private Integer deliveryPhase;
     private String subjectType;
     private String changeType;
     private String sourceSystem;
@@ -21,6 +22,11 @@ public class ChangeEntity {
     private String targetResourceType;
     private String targetExternalId;
     private String relationType;
+    private String targetContainerKey;
+    private String relationDirection;
+    private String relationId;
+    private String targetVersion;
+    private String targetVisibility;
     private String beforeHash;
     private String afterHash;
     private String payloadRef;

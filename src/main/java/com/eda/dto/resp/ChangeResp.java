@@ -11,7 +11,15 @@ public record ChangeResp(
         String containerKey,
         String externalId,
         String beforeHash,
-        String afterHash) {
+        String afterHash,
+        String targetResourceType,
+        String targetContainerKey,
+        String targetExternalId,
+        String relationType,
+        String relationDirection,
+        String relationId,
+        String targetVersion,
+        String targetVisibility) {
 
     public static ChangeResp from(ExternalChange c) {
         return new ChangeResp(
@@ -21,6 +29,7 @@ public record ChangeResp(
                 c.containerKey(),
                 c.externalId(),
                 c.beforeHash(),
-                c.afterHash());
+                c.afterHash(),c.targetResourceType(),c.targetContainerKey(),c.targetExternalId(),
+                c.relationType(),c.relationDirection(),c.relationId(),c.targetVersion(),c.targetVisibility());
     }
 }

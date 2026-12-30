@@ -32,6 +32,7 @@ public class MybatisAcquisitionRepository implements AcquisitionRepository {
         e.setOutcome(record.outcome().name());
         e.setRunId(record.runId());
         e.setMessage(record.message());
+        e.setDeliveryTargetId(record.deliveryTargetId());
         Instant ts = record.requestedAt() == null ? Instant.now() : record.requestedAt();
         e.setRequestedAt(ts.atOffset(ZoneOffset.UTC));
         mapper.insert(e);
@@ -59,6 +60,6 @@ public class MybatisAcquisitionRepository implements AcquisitionRepository {
                 AcquisitionOutcome.valueOf(e.getOutcome()),
                 e.getRunId(),
                 e.getMessage(),
-                e.getRequestedAt() == null ? null : e.getRequestedAt().toInstant());
+                e.getRequestedAt() == null ? null : e.getRequestedAt().toInstant(),e.getDeliveryTargetId());
     }
 }

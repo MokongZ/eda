@@ -7,7 +7,12 @@ public record ExtractionRequest(
         String dataSourceId,
         ExtractionScope scope,
         ExtractionType type,
-        TriggerType triggerType) {
+        TriggerType triggerType,
+        String dropBundleRef) {
+
+    public ExtractionRequest(String dataSourceId, ExtractionScope scope, ExtractionType type, TriggerType triggerType) {
+        this(dataSourceId, scope, type, triggerType, null);
+    }
 
     public ExtractionRequest {
         if (dataSourceId == null || dataSourceId.isBlank()) {
@@ -18,5 +23,9 @@ public record ExtractionRequest(
         }
         type = type == null ? ExtractionType.FULL : type;
         triggerType = triggerType == null ? TriggerType.MANUAL : triggerType;
+        if (dropBundleRef != null && (triggerType != TriggerType.DROP
+                || !dropBundleRef.matches("snapshot_upload_[a-f0-9]{32}"))) {
+            throw new IllegalArgumentException("invalid bound drop bundle reference");
+        }
     }
 }
