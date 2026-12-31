@@ -1,6 +1,9 @@
 package com.eda.web.security;
 
 import com.eda.config.ApiSecurityProperties;
+import com.eda.config.ApiSecurityProperties.Role;
+import com.eda.platform.PlatformPlanningV2.*;
+import java.util.HashSet;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.context.request.RequestContextHolder;
@@ -52,5 +55,16 @@ public final class ApiAccess {
         if(current().grants().stream().noneMatch(grant->(grant.source().equals("*")||grant.source().equals(source))
                 &&(grant.target().equals("*")||grant.target().equals(target))))
             throw new ResponseStatusException(HttpStatus.NOT_FOUND,"resource not found");
+    }
+    public static Principal principal(ApiSecurityProperties.Token token,Selection s){
+        var grants=new HashSet<Grant>();
+        if(token.allows(s.sourceId(),s.scopeKey(),s.targetId())){
+            if(token.roles().contains(Role.INGESTOR))grants.add(new Grant(s,Permission.PLAN));
+            if(token.roles().contains(Role.OPERATOR)){
+                grants.add(new Grant(s,Permission.EXECUTE));grants.add(new Grant(s,Permission.RECONCILE));grants.add(new Grant(s,Permission.ABORT));
+            }
+            if(token.roles().contains(Role.OBSERVER))grants.add(new Grant(s,Permission.OBSERVE));
+        }
+        return new Principal(token.principalId(),grants);
     }
 }

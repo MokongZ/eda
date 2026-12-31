@@ -145,6 +145,8 @@ public final class PlatformPlanningV2 {
             require(source.exactScopes.contains(scope),"unregistered source scope");
             this.route=new Route(source.sourceId,scope,source.mode,target.targetId,target.physicalId,target.partition);
         }
+        /** Trusted registry uses identical source/target registration objects across immutable mapping history. */
+        public Binding withMapping(MapperRegistration replacement){return new Binding(source,route.scopeKey(),target,replacement);}
         public Route route(){return route;}
         public Selection selection(){return new Selection(route.sourceId(),route.scopeKey(),route.accessMode(),route.targetId());}
         public String sourceVersion(){return source.version;}
@@ -208,6 +210,8 @@ public final class PlatformPlanningV2 {
             }
             this.versions=Map.copyOf(all);
         }
+        /** Server-side startup validation; not exposed as an unfiltered public catalog. */
+        public List<Binding> currentBindings(){return List.copyOf(bindings.values());}
         public Binding authorize(Principal principal,Selection selection,Permission permission){
             Objects.requireNonNull(principal);
             require(principal.grants.contains(new Grant(selection,permission)),"route permission denied");
@@ -257,6 +261,15 @@ public final class PlatformPlanningV2 {
                     frozen.sourceVersion(),frozen.sourceDigest(),next);
         }
 
+        /** Explicit authorized read-only reference observation for metadata; no lane or target mutation. */
+        public FullReferenceObservation observeReference(Principal principal,Selection selection){
+            Binding b=authorize(principal,selection,Permission.OBSERVE);
+            FullReferenceObservation obs=Objects.requireNonNull(b.source.port.readComplete(b.route.scopeKey()));
+            require(obs.sourceId.equals(b.route.sourceId())&&obs.scopeKey.equals(b.route.scopeKey())
+                    &&obs.registrationVersion.equals(b.source.version),"source observation boundary mismatch");
+            return obs;
+        }
+
         /**
          * Pure planning. Read only through configured reference adapter; it must prove complete synthetic snapshot.
          * Incomplete read, mapping exception or oversize fails before a candidate is returned.
@@ -279,8 +292,13 @@ public final class PlatformPlanningV2 {
                 else require(!obs.revision.equals(checkpoint.sourceRevision),"source revision reused");
             }
             var mapped=new ArrayList<Entry>();
-            for(Entry e:obs.sourceProjection.entries.values())
-                mapped.add(new Entry(e.key,Objects.requireNonNull(b.mapping.mapper.map(e.key,e.payload),"mapping returned no payload")));
+            long mappedBytes=0;
+            for(Entry e:obs.sourceProjection.entries.values()){
+                ProjectionPayload payload=Objects.requireNonNull(b.mapping.mapper.map(e.key,e.payload),"mapping returned no payload");
+                mappedBytes=Math.addExact(mappedBytes,payload.size());
+                require(mappedBytes<=MAX_PROJECTION_PAYLOAD_BYTES,"mapped projection aggregate payload cap");
+                mapped.add(new Entry(e.key,payload));
+            }
             Projection next=new Projection(mapped);
             Projection old=checkpoint.successfulSequence==0?Projection.empty():checkpoint.projection;
             require(next.entries.keySet().equals(obs.sourceProjection.entries.keySet()),"mapper changed logical key set");

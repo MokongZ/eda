@@ -23,11 +23,30 @@ import java.util.UUID;
  */
 public final class JdbcPlatformLedger {
     public static final String SCHEMA_VERSION="v2-p4-reference";
-    private static final int MAX_PLANS=1000,MAX_PROJECTIONS=2000;
-    private static final long MAX_RETAINED_HEX_CHARS=128L*1024*1024;
+    /** Per-lane active budget and separately bounded, read-only logical archive.
+     * Historical records remain addressable for replay and audit; no implicit deletion.
+     */
+    public record Retention(int recentPlans,int maxRequests,int maxPlans,int maxProjections,
+                            long maxBytes,long archiveRows,long archiveBytes){
+        public Retention {
+            if(recentPlans<0 || maxRequests<2 || maxPlans<2 || maxProjections<2 ||
+                    recentPlans>=Math.min(maxPlans,maxRequests) || maxBytes<1 ||
+                    archiveRows<1 || archiveBytes<1)throw new IllegalArgumentException("invalid ledger retention");
+        }
+        public static Retention defaults(){
+            return new Retention(10,1000,1000,2000,134217728L,100000,1073741824L);
+        }
+    }
+    public record Usage(long requests,long plans,long projections,long bytes,long archivedRows,long archivedBytes,
+                        Retention limits,boolean warning){}
+    private final Retention limits;
     private static final long MAX_LEASE_SECONDS=120;
     private final DataSource dataSource;
-    public JdbcPlatformLedger(DataSource dataSource){this.dataSource=Objects.requireNonNull(dataSource);}
+    public JdbcPlatformLedger(DataSource dataSource){this(dataSource,Retention.defaults());}
+    public JdbcPlatformLedger(DataSource dataSource,Retention limits){
+        this.dataSource=Objects.requireNonNull(dataSource);
+        this.limits=Objects.requireNonNull(limits);
+    }
     @FunctionalInterface private interface Work<T>{T doWork(Connection db)throws SQLException;}
     @FunctionalInterface private interface Mapper<T>{T map(ResultSet rs)throws SQLException;}
     private static void check(boolean condition,String message){if(!condition)throw new IllegalArgumentException(message);}
@@ -36,6 +55,7 @@ public final class JdbcPlatformLedger {
         try(Connection db=dataSource.getConnection()){
             check("PostgreSQL".equals(db.getMetaData().getDatabaseProductName()),"PostgreSQL clock/locking contract required");
             db.setAutoCommit(false);
+            db.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
             try{
                 update(db,"SET LOCAL TIME ZONE 'UTC'");
                 String marker=one(db,"SELECT version_name FROM eda_v2_schema_version WHERE singleton=1",r->r.getString(1));
@@ -106,16 +126,19 @@ public final class JdbcPlatformLedger {
     }
     /** Explicit durable content-addressed registration policy. Reference version labels are not enough here. */
     private static void registrations(Connection db,Plan p)throws SQLException{
-        for(String version:new String[]{p.sourceRegistrationVersion(),p.targetRegistrationVersion(),p.mappingVersion()})
+        registrations(db,p.route(),p.sourceRegistrationVersion(),p.targetRegistrationVersion(),p.mappingVersion());
+    }
+    private static void registrations(Connection db,Route route,String sourceVersion,String targetVersion,String mappingVersion)throws SQLException{
+        for(String version:new String[]{sourceVersion,targetVersion,mappingVersion})
             ReceiverProtocol.requireDigest(version);
         String source=one(db,"SELECT config_digest FROM eda_v2_source_registration WHERE source_id=? AND registration_version=?",
-                r->r.getString(1),p.route().sourceId(),p.sourceRegistrationVersion());
+                r->r.getString(1),route.sourceId(),sourceVersion);
         String target=one(db,"SELECT config_digest FROM eda_v2_target_registration WHERE target_id=? AND registration_version=?",
-                r->r.getString(1),p.route().targetId(),p.targetRegistrationVersion());
+                r->r.getString(1),route.targetId(),targetVersion);
         String mapping=one(db,"SELECT mapping_digest FROM eda_v2_mapping_registration WHERE lane_id=? AND mapping_version=?",
-                r->r.getString(1),p.route().laneId(),p.mappingVersion());
-        check(source.equals(p.sourceRegistrationVersion())&&target.equals(p.targetRegistrationVersion())
-                &&mapping.equals(p.mappingVersion()),"untrusted mutable registration version");
+                r->r.getString(1),route.laneId(),mappingVersion);
+        check(source.equals(sourceVersion)&&target.equals(targetVersion)
+                &&mapping.equals(mappingVersion),"untrusted mutable registration version");
     }
     private record Cp(String source,long consumed,long success,long ordinal,String revision,String sourceVersion,String sourceDigest,
                       String mapping,String projection,long epoch,long cas){}
@@ -175,7 +198,6 @@ public final class JdbcPlatformLedger {
             check(Arrays.equals(PlatformStoredCodec.encodeProjection(loadProjection(db,lane,p.digest())),PlatformStoredCodec.encodeProjection(p)),
                     "projection digest reused with different content");return;
         }
-        check(count(db,"SELECT COUNT(*) FROM eda_v2_projection WHERE lane_id=?",lane)<MAX_PROJECTIONS,"reference projection retention cap; no implicit eviction");
         long total=p.entries().values().stream().mapToLong(e->e.payload().size()).sum();
         exactly(update(db,"INSERT INTO eda_v2_projection VALUES (?,?,?,?,?)",lane,p.digest(),p.entries().size(),total,
                 hex(PlatformStoredCodec.encodeProjection(p))));
@@ -295,37 +317,262 @@ public final class JdbcPlatformLedger {
         }
         check(changed.isEmpty(),"manifest omitted changed logical key");
     }
-    private static void retainedBudget(Connection db,String lane,Manifest m,Projection next)throws SQLException{
-        long chars=0;
-        for(String sql:new String[]{
-                "SELECT COALESCE(SUM(octet_length(projection_wire_hex)),0) FROM eda_v2_projection WHERE lane_id=?",
-                "SELECT COALESCE(SUM(octet_length(key_wire_hex)+octet_length(payload_wire_hex)),0) FROM eda_v2_projection_entry WHERE lane_id=?",
-                "SELECT COALESCE(SUM(octet_length(manifest_wire_hex)),0) FROM eda_v2_plan WHERE lane_id=?",
-                "SELECT COALESCE(SUM(octet_length(batch_wire_hex)),0) FROM eda_v2_batch WHERE lane_id=?",
-                "SELECT COALESCE(SUM(octet_length(payload_wire_hex)),0) FROM eda_v2_event WHERE lane_id=?"}){
-            chars=Math.addExact(chars,count(db,sql,lane));check(chars<=MAX_RETAINED_HEX_CHARS,"retained lane bytes cap");
+    // The checkpoint row is locked before computing the window. A row can leave the
+    // active budget only after exact terminal confirmation. Pin both projections of
+    // every live plan, plus the last successful baseline even across repeated aborts.
+    private Usage usage(Connection db,String lane,Cp cp,boolean requests)throws SQLException{
+        return usageAt(db,lane,cp.consumed,cp.success,requests);
+    }
+    private Usage usageAt(Connection db,String lane,long consumed,long success,boolean requests)throws SQLException{
+        long cutoff=Math.max(0L,consumed-limits.recentPlans());
+        String sql="""
+            WITH hot AS (
+                SELECT p.lane_id,p.candidate_sequence,p.prior_projection_digest,p.next_projection_digest
+                FROM eda_v2_plan p LEFT JOIN eda_v2_terminal_receipt t USING(lane_id,candidate_sequence)
+                WHERE p.lane_id=? AND (p.candidate_sequence>? OR p.candidate_sequence=?
+                    OR p.state NOT IN ('CONFIRMED','ABORT_CONFIRMED') OR t.receipt_id IS NULL)
+            ), pinned AS (
+                SELECT prior_projection_digest AS digest FROM hot
+                UNION SELECT next_projection_digest FROM hot
+                UNION SELECT successful_projection_digest FROM eda_v2_checkpoint WHERE lane_id=?
+            ), sizes AS (
+                SELECT 1 kind, h.candidate_sequence IS NOT NULL live,octet_length(p.manifest_wire_hex)::bigint n
+                FROM eda_v2_plan p LEFT JOIN hot h USING(lane_id,candidate_sequence) WHERE p.lane_id=?
+                UNION ALL SELECT 2, d.digest IS NOT NULL,octet_length(p.projection_wire_hex)
+                FROM eda_v2_projection p LEFT JOIN pinned d ON d.digest=p.projection_digest WHERE p.lane_id=?
+                UNION ALL SELECT 0, d.digest IS NOT NULL,octet_length(e.key_wire_hex)+octet_length(e.payload_wire_hex)
+                FROM eda_v2_projection_entry e LEFT JOIN pinned d ON d.digest=e.projection_digest WHERE e.lane_id=?
+                UNION ALL SELECT 0, h.candidate_sequence IS NOT NULL,octet_length(b.batch_wire_hex)
+                FROM eda_v2_batch b LEFT JOIN hot h USING(lane_id,candidate_sequence) WHERE b.lane_id=?
+                UNION ALL SELECT 0, h.candidate_sequence IS NOT NULL,octet_length(e.payload_wire_hex)
+                FROM eda_v2_event e LEFT JOIN hot h USING(lane_id,candidate_sequence) WHERE e.lane_id=?
+            )
+            SELECT count(*) FILTER(WHERE kind=1 AND live),count(*) FILTER(WHERE kind=2 AND live),
+                   coalesce(sum(n) FILTER(WHERE live),0),count(*) FILTER(WHERE NOT live AND kind<>0),
+                   coalesce(sum(n) FILTER(WHERE NOT live),0) FROM sizes
+            """;
+        long[] a=one(db,sql,r->new long[]{r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4),r.getLong(5)},
+                lane,cutoff,success,lane,lane,lane,lane,lane,lane);
+        long active=0;
+        if(requests){
+            long[] counts=one(db,"""
+                    SELECT count(*),count(*) FILTER(WHERE state='RESERVED' OR
+                        (state='FROZEN' AND (candidate_sequence>? OR candidate_sequence=?)))
+                    FROM eda_v2_request WHERE lane_id=?
+                    """,r->new long[]{r.getLong(1),r.getLong(2)},cutoff,success,lane);
+            active=counts[1];
+            a[3]+=counts[0]-active;
         }
-        chars=Math.addExact(chars,PlatformStoredCodec.encodeManifest(m).length*2L);
-        for(Batch b:m.batches()){
-            chars=Math.addExact(chars,PlatformStoredCodec.encodeBatch(b).length*2L);
-            for(Event e:b.events())if(e.after()!=null)chars=Math.addExact(chars,e.after().size()*2L);
+        boolean warning=near(active,limits.maxRequests)||near(a[0],limits.maxPlans)||near(a[1],limits.maxProjections)
+                ||near(a[2],limits.maxBytes)||near(a[3],limits.archiveRows)||near(a[4],limits.archiveBytes);
+        return new Usage(active,a[0],a[1],a[2],a[3],a[4],limits,warning);
+    }
+    private static boolean near(long used,long limit){return used>0&&used>=limit-limit/5;}
+    private void enforce(Usage u){
+        check(u.requests<=limits.maxRequests && u.plans<=limits.maxPlans && u.projections<=limits.maxProjections
+                && u.bytes<=limits.maxBytes,"active lane capacity exceeded");
+        check(u.archivedRows<=limits.archiveRows && u.archivedBytes<=limits.archiveBytes,"lane archive capacity exceeded");
+    }
+    public Usage capacity(Route requested){
+        return tx(db->{
+            requireP6(db);
+            Route r=route(db,requested.laneId());
+            check(r.equals(requested),"authorized route mismatch");
+            return usage(db,r.laneId(),checkpoint(db,r),true);
+        });
+    }
+
+    /** Request state is independent of delivery terminal state. CANCELLED never consumes a sequence. */
+    public enum RequestState { RESERVED,FROZEN,CANCELLED }
+    public record Reservation(Route route,String principal,String keyDigest,String runId,long sequence,
+                              String sourceVersion,String targetVersion,String mappingVersion,
+                              String priorDigest,RequestState state){}
+    private static final String P6_VERSION="v2-p6-request-reference";
+    private static boolean p6Installed(Connection db)throws SQLException{
+        boolean[] tables=one(db,"SELECT to_regclass('eda_v2_request') IS NOT NULL,to_regclass('eda_v2_p6_schema_version') IS NOT NULL",
+                r->new boolean[]{r.getBoolean(1),r.getBoolean(2)});
+        check(tables[0]==tables[1],"incomplete P6 migration");
+        if(!tables[0])return false;
+        check(P6_VERSION.equals(one(db,"SELECT version_name FROM eda_v2_p6_schema_version WHERE singleton=1",r->r.getString(1))),
+                "explicit P6 schema marker required");return true;
+    }
+    private static void requireP6(Connection db)throws SQLException{check(p6Installed(db),"P6 migration not installed");}
+    public void requireP6(){
+        tx(db->{
+            requireP6(db);
+            check(count(db,"""
+                SELECT COUNT(*) FROM eda_v2_plan p
+                WHERE p.state NOT IN ('CONFIRMED','ABORT_CONFIRMED') AND NOT EXISTS (
+                    SELECT 1 FROM eda_v2_request r WHERE r.lane_id=p.lane_id
+                    AND r.frozen_sequence=p.candidate_sequence AND r.service_run_id=p.service_run_id AND r.state='FROZEN')
+                """)==0,"unlinked pending P5 plan; recover before P6 enablement");
+            return null;
+        });
+    }
+    public void requireStaticMode(){
+        tx(db->{
+            check(!one(db,"SELECT to_regclass('eda_v2_managed_route') IS NOT NULL OR to_regclass('eda_v2_p7a_schema_version') IS NOT NULL",
+                    r->r.getBoolean(1)),"managed registry migration requires managed runtime (physical ACL)");
+            return null;
+        });
+    }
+    public void validateBinding(Binding binding){
+        tx(db->{
+            requireP6(db);
+            Route actual=route(db,binding.route().laneId());check(actual.equals(binding.route()),"configured route drift");
+            checkpoint(db,actual);
+            registrations(db,actual,binding.sourceVersion(),binding.targetVersion(),binding.mappingVersion());
+            return null;
+        });
+    }
+    private static Checkpoint checkpointValue(Connection db,Route route,Cp c)throws SQLException{
+        Projection projection=c.projection==null?null:loadProjection(db,route.laneId(),c.projection);
+        return new Checkpoint(route,c.consumed,c.success,c.ordinal,c.revision,c.sourceVersion,c.sourceDigest,c.mapping,projection);
+    }
+    private static final String REQUEST_FIELDS="initiating_principal,key_digest,service_run_id,candidate_sequence,source_version,target_version,mapping_version,checkpoint_digest,state";
+    private static Reservation requestRow(ResultSet r,Route route)throws SQLException{
+        Reservation value=new Reservation(route,r.getString(1),r.getString(2),r.getString(3),r.getLong(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8),RequestState.valueOf(r.getString(9)));
+        label(value.runId);check(value.sequence>0,"invalid reservation sequence");
+        for(String digest:new String[]{value.keyDigest,value.sourceVersion,value.targetVersion,value.mappingVersion,value.priorDigest})
+            ReceiverProtocol.requireDigest(digest);
+        return value;
+    }
+    private static Reservation byKey(Connection db,Route route,String principal,String keyDigest)throws SQLException{
+        return optional(db,"SELECT "+REQUEST_FIELDS+" FROM eda_v2_request WHERE lane_id=? AND initiating_principal=? AND key_digest=?",
+                r->requestRow(r,route),route.laneId(),principal,keyDigest);
+    }
+    private static Reservation byId(Connection db,Route route,String runId)throws SQLException{
+        return optional(db,"SELECT "+REQUEST_FIELDS+" FROM eda_v2_request WHERE lane_id=? AND service_run_id=?",
+                r->requestRow(r,route),route.laneId(),runId);
+    }
+    private static Reservation slot(Connection db,Route route,long seq)throws SQLException{
+        return optional(db,"SELECT "+REQUEST_FIELDS+" FROM eda_v2_request WHERE lane_id=? AND candidate_sequence=? AND state<>'CANCELLED'",
+                r->requestRow(r,route),route.laneId(),seq);
+    }
+    private static void verifyReservation(Connection db,Reservation r,Cp c)throws SQLException{
+        if(r.state==RequestState.RESERVED){
+            check(r.sequence==Math.addExact(c.consumed,1)&&storedPlan(db,r.route.laneId(),r.sequence)==null
+                    &&r.priorDigest.equals(checkpointDigest(checkpointValue(db,r.route,c))),"reserved checkpoint/plan changed");
+        }else if(r.state==RequestState.FROZEN){
+            StoredPlan p=storedPlan(db,r.route.laneId(),r.sequence);
+            check(p!=null&&p.runId.equals(r.runId)&&p.principal.equals(r.principal)&&p.batch.equals(r.runId)
+                    &&p.sourceVersion.equals(r.sourceVersion)&&p.targetVersion.equals(r.targetVersion)&&p.mapping.equals(r.mappingVersion)
+                    &&p.priorCheckpointDigest.equals(r.priorDigest),"request/frozen plan mismatch");
+            manifest(db,r.route,r.sequence,p);
         }
-        if(projectionRow(db,lane,next.digest())==null){
-            chars=Math.addExact(chars,PlatformStoredCodec.encodeProjection(next).length*2L);
-            for(Entry e:next.entries().values())chars=Math.addExact(chars,2L*(PlatformStoredCodec.encodeKey(e.key()).length+e.payload().size()));
+    }
+    /** Invoked only after trusted service route authorization. No source/target network IO in transaction. */
+    private static void requireManagedActive(Connection db,Route route,String sv,String tv,String mv)throws SQLException{
+        boolean managed=one(db,"SELECT to_regclass('eda_v2_managed_route') IS NOT NULL",r->r.getBoolean(1));
+        if(managed){
+            String[] versions=one(db,"SELECT source_version,target_version,mapping_version FROM eda_v2_managed_route WHERE lane_id=?",
+                    r->new String[]{r.getString(1),r.getString(2),r.getString(3)},route.laneId());
+            check(sv.equals(versions[0])&&tv.equals(versions[1])&&mv.equals(versions[2]),"managed route active version changed");
         }
-        check(chars<=MAX_RETAINED_HEX_CHARS,"retained lane encoded payload cap; explicit maintenance required");
+    }
+    public Reservation reserve(Binding binding,String principal,String keyDigest){
+        Objects.requireNonNull(binding);Objects.requireNonNull(principal);ReceiverProtocol.requireDigest(keyDigest);
+        Route requested=binding.route();
+        return tx(db->{
+            requireP6(db);Route r=route(db,requested.laneId());check(r.equals(requested),"authorized route mismatch");
+            Cp c=checkpoint(db,r);
+            Reservation previous=byKey(db,r,principal,keyDigest);
+            if(previous!=null){verifyReservation(db,previous,c);return previous;}
+            long seq=Math.addExact(c.consumed,1);
+            requireManagedActive(db,r,binding.sourceVersion(),binding.targetVersion(),binding.mappingVersion());
+            check(slot(db,r,seq)==null&&storedPlan(db,r.laneId(),seq)==null,"lane has pending request or plan");
+            Usage u=usage(db,r.laneId(),c,true);
+            enforce(u);
+            // Reserve room for cancellation even when no further plan can be frozen.
+            check(u.requests<limits.maxRequests && u.archivedRows<limits.archiveRows,"request capacity exceeded");
+            registrations(db,r,binding.sourceVersion(),binding.targetVersion(),binding.mappingVersion());
+            String id=UUID.randomUUID().toString(),prior=checkpointDigest(checkpointValue(db,r,c));
+            exactly(update(db,"INSERT INTO eda_v2_request(lane_id,initiating_principal,key_digest,service_run_id,candidate_sequence,source_version,target_version,mapping_version,checkpoint_digest,state) VALUES(?,?,?,?,?,?,?,?,?,'RESERVED')",
+                    r.laneId(),principal,keyDigest,id,seq,binding.sourceVersion(),binding.targetVersion(),binding.mappingVersion(),prior));
+            return new Reservation(r,principal,keyDigest,id,seq,binding.sourceVersion(),binding.targetVersion(),binding.mappingVersion(),prior,RequestState.RESERVED);
+        });
+    }
+    public Reservation requestByKey(Route requested,String principal,String keyDigest){
+        return findRequestByKey(requested,principal,keyDigest)
+                .orElseThrow(()->new IllegalArgumentException("request not found"));
+    }
+    public java.util.Optional<Reservation> findRequestByKey(Route requested,String principal,String keyDigest){
+        ReceiverProtocol.requireDigest(keyDigest);
+        return tx(db->{
+            requireP6(db);Route r=route(db,requested.laneId());check(r.equals(requested),"authorized route mismatch");
+            Cp c=checkpoint(db,r);
+            Reservation exact=byKey(db,r,principal,keyDigest);
+            if(exact==null)return java.util.Optional.empty();
+            verifyReservation(db,exact,c);return java.util.Optional.of(exact);
+        });
+    }
+    public Reservation requestById(Route requested,String runId){
+        label(runId);
+        return tx(db->{
+            requireP6(db);Route r=route(db,requested.laneId());check(r.equals(requested),"authorized route mismatch");
+            Cp c=checkpoint(db,r);
+            Reservation exact=byId(db,r,runId);check(exact!=null,"request not found");
+            verifyReservation(db,exact,c);return exact;
+        });
+    }
+    /** Exact lane operator discovery; only the one possible RESERVED successor, not keys or payloads. */
+    public java.util.Optional<Reservation> pendingReservation(Route requested){
+        return pendingRequest(requested).filter(r -> r.state()==RequestState.RESERVED);
+    }
+    public java.util.Optional<Reservation> pendingRequest(Route requested){
+        return tx(db->{
+            requireP6(db);Route r=route(db,requested.laneId());check(r.equals(requested),"authorized route mismatch");
+            Cp c=checkpoint(db,r);
+            Reservation next=slot(db,r,Math.addExact(c.consumed,1));
+            if(next==null)return java.util.Optional.empty();
+            verifyReservation(db,next,c);return java.util.Optional.of(next);
+        });
+    }
+    /** Explicit ABORT-authorized caller only. Keep tombstone; free candidate slot without advancement. */
+    public Reservation cancelReservation(Route requested,String runId,long sequence){
+        label(runId);
+        return tx(db->{
+            requireP6(db);Route r=route(db,requested.laneId());check(r.equals(requested),"authorized route mismatch");
+            Cp c=checkpoint(db,r);
+            Reservation exact=byId(db,r,runId);check(exact!=null&&exact.sequence==sequence,"request not found");
+            verifyReservation(db,exact,c);
+            if(exact.state==RequestState.CANCELLED)return exact;
+            check(exact.state==RequestState.RESERVED,"frozen plan requires target-aware abort");
+            exactly(update(db,"UPDATE eda_v2_request SET state='CANCELLED' WHERE lane_id=? AND service_run_id=? AND state='RESERVED'",r.laneId(),runId));
+            return byId(db,r,runId);
+        });
+    }
+    private static void verifyFreezeReservation(Connection db,Reservation supplied,Route route,FrozenRun run,String serviceRunId,Cp c)throws SQLException{
+        check(supplied.route.equals(route)&&supplied.state==RequestState.RESERVED,"invalid reservation");
+        Reservation stored=byId(db,route,serviceRunId);
+        check(supplied.equals(stored),"reservation cancelled, replaced or already frozen");
+        verifyReservation(db,stored,c);
+        Plan p=run.manifest().plan();
+        requireManagedActive(db,route,p.sourceRegistrationVersion(),p.targetRegistrationVersion(),p.mappingVersion());
+        check(stored.sequence==run.manifest().sequence()&&stored.runId.equals(run.manifest().batchId())
+                &&stored.principal.equals(run.initiatingPrincipal())&&stored.sourceVersion.equals(p.sourceRegistrationVersion())
+                &&stored.targetVersion.equals(p.targetRegistrationVersion())&&stored.mappingVersion.equals(p.mappingVersion())
+                &&stored.priorDigest.equals(checkpointDigest(run.prior())),"frozen request identity/version mismatch");
+    }
+    public void freezeReserved(FrozenRun run,Reservation reservation){
+        Objects.requireNonNull(reservation);freezeInternal(run,reservation.runId,reservation);
     }
     /**
      * Freeze exact immutable payload/projection rows. Requires a trusted server-side
      * Catalog-created FrozenRun and previously provisioned/validated registrations.
      */
     public void freeze(FrozenRun run,String serviceRunId){
+        freezeInternal(run,serviceRunId,null);
+    }
+    private void freezeInternal(FrozenRun run,String serviceRunId,Reservation reservation){
         Objects.requireNonNull(run);label(serviceRunId);
         Manifest m=run.manifest();Plan p=m.plan();String lane=p.route().laneId();long seq=m.sequence();
         tx(db->{
             Route route=route(db,lane);check(route.equals(p.route()),"frozen route mismatch");
             Cp c=checkpoint(db,route);
+            boolean p6=p6Installed(db);
+            if(reservation!=null){check(p6,"P6 migration not installed");verifyFreezeReservation(db,reservation,route,run,serviceRunId,c);}
+            else if(p6)throw new IllegalArgumentException("P6 migration requires reserved freeze");
             StoredPlan stored=storedPlan(db,lane,seq);
             if(stored!=null){
                 check(stored.runId.equals(serviceRunId)&&stored.principal.equals(run.initiatingPrincipal())
@@ -337,11 +584,9 @@ public final class JdbcPlatformLedger {
             }
             match(c,run.prior(),route);check(seq==Math.addExact(c.consumed,1),"freeze sequence not next");
             registrations(db,p);
-            check(count(db,"SELECT COUNT(*) FROM eda_v2_plan WHERE lane_id=?",lane)<MAX_PLANS,"reference plan retention cap");
             Projection previous=c.projection==null?Projection.empty():loadProjection(db,lane,c.projection);
             if(c.projection!=null)check(previous.digest().equals(run.prior().projection().digest()),"prior projection drift");
             verifyTransform(m,previous,run.next());
-            retainedBudget(db,lane,m,run.next());
             saveProjection(db,lane,run.next());
             exactly(update(db,"""
                     INSERT INTO eda_v2_plan(lane_id,candidate_sequence,service_run_id,initiating_principal,source_id,target_id,
@@ -365,6 +610,15 @@ public final class JdbcPlatformLedger {
                         lane,seq,b.ordinal(),n++,e.id(),e.key().identity(),e.digest(),e.operation().name(),e.beforeDigest(),
                         e.afterDigest(),e.after()==null?null:hex(e.after().bytes())));
             }
+            if(reservation!=null)exactly(update(db,"UPDATE eda_v2_request SET state='FROZEN',frozen_sequence=? WHERE lane_id=? AND service_run_id=? AND state='RESERVED'",
+                    seq,lane,serviceRunId));
+            // Evaluate actual encoded sizes under the same lock; rollback the entire freeze on excess.
+            Usage staged=usage(db,lane,c,p6);
+            enforce(staged);
+            // An abort may keep the prior baseline pinned while a finish replaces it.
+            // Check the next window before any target IO, never block terminal confirmation.
+            enforce(usageAt(db,lane,seq,seq,p6));
+            if(limits.recentPlans==0)enforce(usageAt(db,lane,seq,c.success,p6));
             return null;
         });
     }

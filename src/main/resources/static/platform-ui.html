@@ -1,0 +1,39 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>EDA · 通用平台参考控制台</title><link rel="stylesheet" href="platform-ui.css"><script src="platform-ui.js" defer></script></head><body>
+<header><span>EDA / P7-A</span><h1>连接器与任务控制台</h1><p>受控参考模式：预注册连接配置、追加新路由、手动执行。非生产环境。</p></header>
+<main>
+<section><h2>01 登录本次会话</h2><p>令牌仅保留在当前页面内存，不存储、不提交到其他站点。</p>
+<label>授权 Bearer token<input id="token" type="password" autocomplete="off"></label>
+<button id="login">连接</button>
+<button id="logout" class="secondary">清除令牌</button></section>
+<section><h2>02 注册新业务路由</h2><div class="grid">
+<label>逻辑源 ID<input id="source" autocomplete="off"></label>
+<label>授权范围 scope<input id="scope" autocomplete="off"></label>
+<label>逻辑目标 ID<input id="target" autocomplete="off"></label></div>
+<button id="choices">读取授权配置</button>
+<label>已有源 / 目标配置<select id="profiles"><option value="">先获取配置</option></select></label>
+<button id="enroll">注册新路由</button><p>只可选择管理员预配置并授权的连接；不接收任意 URL、SQL、路径或凭据。</p></section>
+<section><h2>03 路由与任务</h2>
+<button id="refresh">刷新已授权路由</button>
+<label>选择路由<select id="routes"><option value="">暂无已选择路由</option></select></label>
+<label>幂等键<input id="key" autocomplete="off"></label>
+<button id="metadata" class="secondary">发现字段与类型</button>
+<button id="newKey" class="secondary">生成新键</button>
+<button id="accept">预约并冻结</button>
+<button id="byKey" class="secondary">按键查询</button>
+<button id="capacity" class="secondary">查看通道容量</button>
+<button id="pending" class="secondary">找回未完成任务</button><div class="grid">
+<label>任务 Run ID<input id="runId" readonly></label>
+<label>候选序号<input id="seq" readonly></label></div>
+<button id="status" class="secondary">查询状态</button>
+<button id="lineage" class="secondary">查看本地血缘与回执</button>
+<button id="execute">执行冻结计划</button>
+<button id="reconcile" class="secondary">核对终态</button>
+<button id="cancel" class="secondary">取消未冻结预约</button>
+<button id="abort" class="danger">目标感知中止</button><p>只对选中的确切已冻结计划执行；未知回应时按原幂等键或原 run ID 核对，不另开任务。</p></section>
+<section><h2>04 字段模型与映射（P9-B 可选）</h2><p>先发现字段，再生成同名字段草案。编辑目标字段名、类型和白名单转换规则；草案是配置，不执行脚本。发布须通过真实源观测预览，当前路由无待处理任务。</p>
+<button id="draft" class="secondary">从元数据生成草案</button>
+<label>映射草案 <textarea id="mappingDraft" rows="12" spellcheck="false"></textarea></label>
+<button id="previewMapping">校验并预览</button>
+<button id="publishMapping">确认发布</button><p>仅返回摘要、版本和记录数，不显示业务字段值。若服务未启用 P9-B，则需先完成对应数据库迁移。</p></section>
+<section aria-live="polite"><h2>操作结果</h2><pre id="result">请连接授权会话。</pre></section>
+</main></body></html>

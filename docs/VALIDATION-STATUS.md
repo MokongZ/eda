@@ -28,3 +28,17 @@
 **最新 P5 验收记录：** 见 [VALIDATION-P5.md](VALIDATION-P5.md)。同一通用参考 planner 已实测 CSV / 鉴权 HTTP 两种输入和原子文件 / SQLite HTTP 两种目标；目标独立 checkpoint、重放、实际终态 reopen、丢回复和文件故障恢复有独立参考测试。H/M 静态复审清零不等于实际应用验收。现有 Spring fixture 应用未接入 P5，精确基线 f29cd872955326e9ca0c0b1d45e7c3486457821b 的完整 JDK17/Maven、H2 和真实 PostgreSQL/JDBC 仍未验证。所有 P5 新增样本为普通合成库存，无厂商 SDK 或真实业务数据。
 
 参阅 README.md、EDA-V5-R3-design.md 与 doors-dxl-fixture.md。
+
+
+**P6 最新状态：** [P6 应用接线与 P7–P13产品化规划](EDA-V5-P6-PRODUCTIZATION.md)。P5旧记录作为历史背景保留。P6默认关闭的应用入口、持久预约与原子冻结已编码；49 Python及236 Java参考检查、12 golden通过，不表示实际Spring/Pg完成；完整Java17 Maven、实际Pg请求服务和Spring HTTP端到端验收仍开放。
+
+
+**最新 P6–P13阶段检查点：** [产品化范围、验证及仍待实施/实测的门](EDA-V5-P7-P13-CHECKPOINT.md)。此前P5/P6记录为历史证据，不代表后续全部功能已真实运行。
+
+## Gate 13 本地复验
+
+[运行配置、恢复流程和 PostgreSQL 验收记录](GATE-13-HARDENING.md)更新了本交付包中早期未执行的本地验证状态。
+
+## 第一阶段架构重整（2026-12-31）
+
+见 [第一阶段产品架构重整规格说明](STAGE-1-ARCHITECTURE.md)：完成统一配置中心（`/api/control/**`）、新旧执行引擎统一入口（`ExecutionPort`：`drop` + `platform-v2`）、Vue 3 + TypeScript 控制台（`frontend/` → `/console/index.html`）与本机 PostgreSQL 17 + Playwright 回归验证。生产默认关闭状态保持不变。

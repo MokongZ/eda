@@ -6,6 +6,12 @@ EDA is a Java 17 / Spring Boot 3.3 modular, vendor-independent data acquisition 
 
 Design baseline: [EDA V5 R3 design](https://chatgpt.com/space/page_48cd944eb3c88191b791e7917dfe4eff). The design passed independent Review before implementation. See [packaged design](docs/EDA-V5-R3-design.md) and the [validation and review record](docs/VALIDATION-STATUS.md). Real system acceptance and full build tests are separate gates below. The [P5 platform direction](docs/EDA-V5-P5-PLATFORM-ACCEPTANCE.md) supersedes the vendor-specific acceptance prerequisite of historical R3. See [P5 validation](docs/VALIDATION-P5.md) and [reference runners](reference/README.md).
 
+**Historical P6 productization checkpoint (base 6b1df8f5):** see [P6 application integration and P7–P13 roadmap](docs/EDA-V5-P6-PRODUCTIZATION.md). Optional v2 reference Spring endpoints and durable request reservation are implemented, default disabled; actual Java17 Maven, PostgreSQL and Spring HTTP acceptance remain unverified. Do not enable on a real business database.
+
+**Latest P6–P13 productization checkpoint:** [scope, implementation, guarded local verification and open acceptance gates](docs/EDA-V5-P7-P13-CHECKPOINT.md). Default-disabled managed registry, metadata and mapping services, reference UI, pure association/task/quality modules. Real full Java17/Maven, PostgreSQL, browser and remaining end-to-end productization gates are not verified. Do not treat this as production release.
+
+**Stage 1 architecture realignment (unified control plane & Vue 3 console):** see [Stage 1 architecture specification](docs/STAGE-1-ARCHITECTURE.md) and [Gate 13 local hardening & PG verification](docs/GATE-13-HARDENING.md). Introduces `/api/control/**` (`PipelineCenter`), `ExecutionPort` unifying `drop` and `platform-v2` while preserving checkpoint isolation, and the Vue 3 + TypeScript console (`frontend/` → `/console/index.html`) under strict CSP. Production remains disabled until Stage 2+ connectors, governance and operational gates complete.
+
 ## Architecture and semantics
 
 ```text

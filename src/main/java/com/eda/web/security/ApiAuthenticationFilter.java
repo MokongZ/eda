@@ -25,10 +25,16 @@ public final class ApiAuthenticationFilter extends OncePerRequestFilter {
     private final ApiSecurityProperties security;
     private final boolean fixtureMode;
     private final boolean testBypass;
+    private final boolean managedShell;
+    private final boolean controlShell;
 
     public ApiAuthenticationFilter(ApiSecurityProperties security,Environment env,
-                                   @Value("${eda.fixture-mode:false}") boolean fixtureMode) {
-        this.security=security;this.fixtureMode=fixtureMode;
+                                   @Value("${eda.fixture-mode:false}") boolean fixtureMode,
+                                   @Value("${eda.platform-v2.enabled:false}") boolean platformEnabled,
+                                   @Value("${eda.platform-v2.managed-registry:false}") boolean managedRegistry,
+                                   @Value("${eda.control.enabled:false}") boolean controlEnabled) {
+        this.security=security;this.fixtureMode=fixtureMode;this.managedShell=platformEnabled&&managedRegistry;
+        this.controlShell=controlEnabled||fixtureMode||this.managedShell;
         this.testBypass=fixtureMode&&security.allowTestFixture()&&env.acceptsProfiles(Profiles.of("test"));
         var digests=new HashSet<String>();
         for(var token:security.tokens())if(!digests.add(token.sha256()))throw new IllegalArgumentException("duplicate token digest");
@@ -48,6 +54,18 @@ public final class ApiAuthenticationFilter extends OncePerRequestFilter {
         if(!req.isSecure() && !(fixtureMode&&loopback)){
             reject(res,403,"secure transport required");
             return;
+        }
+        // Data-free static shell only when its corresponding mode is enabled. API and all other paths remain authenticated.
+        String uri=req.getRequestURI();
+        String base=req.getContextPath();
+        boolean console=controlShell&&Set.of(base+"/console/index.html",base+"/console/app.js",base+"/console/app.css").contains(uri);
+        boolean legacy=managedShell&&Set.of(base+"/platform-ui.html",base+"/platform-ui.js",base+"/platform-ui.css").contains(uri);
+        if((console||legacy)&&req.getDispatcherType()==jakarta.servlet.DispatcherType.REQUEST&&"GET".equals(req.getMethod())){
+            res.setHeader("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+            res.setHeader("Cache-Control","no-store");
+            res.setHeader("X-Content-Type-Options","nosniff");
+            res.setHeader("Referrer-Policy","no-referrer");
+            chain.doFilter(req,res);return;
         }
         String authorization=req.getHeader("Authorization");
         if(authorization==null||!authorization.startsWith("Bearer ")||authorization.length()>1024){

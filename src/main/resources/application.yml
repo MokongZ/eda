@@ -32,6 +32,25 @@ mybatis-plus:
 eda:
   # Offline fixture pipeline only; actual production source/receiver contracts are not bundled.
   fixture-mode: ${EDA_FIXTURE_MODE:false}
+  control:
+    enabled: false
+  platform-v2:
+    enabled: false
+    managed-registry: false
+    mapping-management: false
+    multi-instance: false
+    preview-key: ${EDA_PREVIEW_KEY:}
+    retention:
+      recent-plans: 10
+      max-requests: 1000
+      max-plans: 1000
+      max-projections: 2000
+      max-bytes: 134217728
+      archive-rows: 100000
+      archive-bytes: 1073741824
+    registry:
+      profiles: []
+      profile-grants: []
   security:
     allow-test-fixture: false
     tokens: []

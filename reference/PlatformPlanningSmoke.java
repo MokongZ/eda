@@ -147,6 +147,20 @@ public class PlatformPlanningSmoke {
         Checkpoint max=new Checkpoint(a.route(),Long.MAX_VALUE,0,0,null,null,null,null,null);
         rejects(()->catalog.plan(owner,a.selection(),max,"overflow"));
 
+        // Regression: a mapping that expands many tiny ordinary records must stop before retaining an oversize list.
+        var tiny=new ArrayList<Entry>();
+        for(int i=0;i<200;i++)tiny.add(new Entry(Key.resource("store","Item","item-"+i),ProjectionPayload.encode(Map.of())));
+        Projection tinySource=new Projection(tiny);
+        SourceRegistration amplifyingSource=new SourceRegistration("amp-source","amp-v1",AccessMode.BATCH,Set.of("inventory"),
+                scope->new FullReferenceObservation("amp-source",scope,"amp-v1",1,"r1",tinySource));
+        ProjectionPayload large=payload("x".repeat(250000));
+        var callsToMap=new java.util.concurrent.atomic.AtomicInteger();
+        Binding amplified=new Binding(amplifyingSource,"inventory",targetA,new MapperRegistration("amplify",(k,v)->{
+            callsToMap.incrementAndGet();return large;
+        }));
+        Catalog ampCatalog=new Catalog(List.of(amplified));
+        rejects(()->ampCatalog.plan(principal("mapper",amplified.selection()),amplified.selection(),Checkpoint.initial(amplified.route()),"amp"));
+        check(callsToMap.get()==com.eda.platform.PlatformPlanningV2.MAX_PROJECTION_PAYLOAD_BYTES/large.size()+1&&callsToMap.get()<tiny.size());
         // Test double abort: no successful baseline movement.
         catalog.claim(owner,noop,noop.claim(3),a2);
         catalog.abort(owner,noop,noop.claim(3),a2);
