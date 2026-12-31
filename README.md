@@ -1,10 +1,10 @@
 # EDA — Engineering Data Acquisition
 
-EDA is a Java 17 / Spring Boot 3.3 modular engineering-data acquisition engine. It is not a source-of-truth editor and does not write back to external systems.
+EDA is a Java 17 / Spring Boot 3.3 modular, vendor-independent data acquisition and reliable delivery platform. It does not edit or write back to source systems. Sources and delivery targets are pluggable; specific vendor SDKs are optional integrations.
 
-**Current release status: offline fixture implementation / production disabled.** This revision implements a durable, scope-bound file acquisition → immutable snapshot → independent resource/relation diff → bounded change staging → transactional receiver fixture → checkpoint pipeline. It also defines the authoritative read-only source and typed value contracts. No actual DOORS 9.6 DXL/OSLC adapter or AirEdge InternalDataReceiver/DataObjectFramework receiver has been verified or enabled. LoggingDelivery is the explicit offline fixture marker; the fixture database receiver provides its own idempotent transaction ledger, not real business writes.
+**Current application release status: offline fixture implementation / production disabled.** This revision implements a durable, scope-bound file acquisition → immutable snapshot → independent resource/relation diff → bounded change staging → transactional receiver fixture → checkpoint pipeline. It also defines the authoritative read-only source and typed value contracts. No actual DOORS 9.6 DXL/OSLC adapter or AirEdge InternalDataReceiver/DataObjectFramework receiver has been verified or enabled. LoggingDelivery is the explicit offline fixture marker; the fixture database receiver provides its own idempotent transaction ledger, not real business writes.
 
-Design baseline: [EDA V5 R3 design](https://chatgpt.com/space/page_48cd944eb3c88191b791e7917dfe4eff). The design passed independent Review before implementation. See [packaged design](docs/EDA-V5-R3-design.md) and the [validation and review record](docs/VALIDATION-STATUS.md). Real system acceptance and full build tests are separate gates below.
+Design baseline: [EDA V5 R3 design](https://chatgpt.com/space/page_48cd944eb3c88191b791e7917dfe4eff). The design passed independent Review before implementation. See [packaged design](docs/EDA-V5-R3-design.md) and the [validation and review record](docs/VALIDATION-STATUS.md). Real system acceptance and full build tests are separate gates below. The [P5 platform direction](docs/EDA-V5-P5-PLATFORM-ACCEPTANCE.md) supersedes the vendor-specific acceptance prerequisite of historical R3. See [P5 validation](docs/VALIDATION-P5.md) and [reference runners](reference/README.md).
 
 ## Architecture and semantics
 
@@ -149,16 +149,28 @@ Implemented tests cover strict fixture metadata/identity and malformed/oversized
 
 **Evidence status when handed off:** the independent reviewers inspected staged implementation and defects were repaired; selected pure-Java logic compiled/executed with available JDK 21 compiler in the cloud. Full Maven dependency resolution/build and DB/API regression execution were blocked by network policy, so these integration tests are not represented as passed. No production deployment or real source SDK connection was attempted. See the separate implementation/review record for current detailed findings. Actual Java 17, H2 and PostgreSQL test results, failure-injection runs and million-record benchmark remain required.
 
-The original V5 goal remains:
+### Independent platform acceptance (P5)
 
-1. Authorized non-sensitive DOORS 9.6 test Module: confirm read-only permissions, legitimate DXL full extraction, completeness for Requirement, dynamic Attribute, Link, parent/relationship and deletion semantics. Compare independently checked snapshots A/B plus repeated B. Do not infer completeness from count/hash or export success alone.
+The independent Java v2 modules and reference runners demonstrate two replaceable source and target adapters under a common planner, without changing application core code:
 
-2. Tie real source contract to authenticated evidence, exact plan and consistent read boundary; prove coverage of declared objects/relations and actual raw records/digests; old v1 fixture ZIP and synthetic receipt are insufficient. Real adapter and authoritative v2 parser are not present in this repo.
+- Validated CSV manifest export → immutable binary file source → Java planner → local atomic filesystem target.
+- SQLite read-only transactional snapshot → authenticated local HTTP source → the same Java planner → a separate transactional SQLite HTTP target.
 
-3. Obtain actual AirEdge InternalDataReceiver / DataObjectFramework SDK contract, mapping and permission model. Receiver-side atomic transactional event/sequence/fence, expected-batch validation, query/replay receipt and cancel/abort semantics must be verified before enabling any business writes. Test the actual internal state against snapshots and relationships. EDA must not directly write internal business tables. Current local fixture receiver is not a substitute for this test.
+Actual synthetic reference runs validated four full observations and change counts 6/7/1/0, mapped scalar values and stable relationships, independent target checkpoint and partition separation, repeated apply, lost-reply reconciliation, terminal/projection reopen, real cross-JVM file locking and pre/post-rename fault handling. These demonstrate full-snapshot comparison, not native authoritative DELTA or physical power-loss/HA. In-process coordinator recovery is covered; PostgreSQL durable ledger and historical configuration restore are compiled only.
 
-4. Verify failure/restart/resume, lost acknowledgments, stale worker, mapping/scope/target generation migration, overlap restrictions, production security/rate/disk controls and actual load. Complete all unverified contract integration and operational gaps before release. Configuring a token or enabling fixture mode will not instantiate a real production adapter.
+**The application platform acceptance is not yet complete:** the existing Spring application still exposes the fixture path, not v2 public acceptance/registry/coordinator wiring. Complete the following on the exact base plus reviewed patch:
 
-5. Only then evaluate same test Module with OSLC against validated DXL full results; if authoritative cursor/deletion/coverage cannot be proven, keep complete snapshot path. No unverified external SDK calls, no source writeback and no silent checkpoint advance.
+1. Build and test with actual Java 17/Maven and authorized dependency access, run the Spring API conformance against isolated H2; separately verify the new PostgreSQL v2 ledger with actual JDBC/DDL, durable fenced transactions, restart and lost-commit reconciliation. Current cloud evidence is selected Java21 compiler -source17/-target17 and local reference execution only, not Java17 API or real PostgreSQL.
+2. Integrate the versioned source/mapping/target registry, exact actor/route grants and durable scoped idempotency acceptance reservation **before** source read. Freeze authoritative snapshots/mapped projections, plans, immutable payload and historical bindings; integrate ledger, coordinator, recovery and terminal checkpoint confirmation into the actual application.
+3. Run two distinct registered source and target types through the same application core; verify complete-snapshot comparison with explicit coverage, source/target checkpoint independence, mapping changes, typed identities/relationships, replay, retry, abort, fence, authorization, lost response and restart with actual data verification. Native DELTA is a separate capability: only enable it with an authenticated authoritative cursor, coverage/tombstone evidence and materialized full state lineage.
+4. Verify real versioned DB migrations, retention/GC pins and quota/operational tests. Reference behavior is not a substitute for application integration.
 
-The handoff is a source-level, offline-capable implementation and explicit remaining acceptance gates, not a promise that all production goals are implemented or tested.
+### Optional vendor compatibility
+
+DOORS DXL/OSLC and AirEdge receiver SDK integration are **not prerequisites** for the independent platform gate. A future optional connector must separately demonstrate its own supported version, authorized read-only access, complete typed data and relation coverage, permissions, mapping and transactional delivery/receipt contract with actual non-sensitive samples. The existing offline converter does not prove those live capabilities. Never infer authoritative deletion from partial reads or synthetic receipts; no unverified SDK calls and no source writeback.
+
+### Production readiness
+
+Production remains disabled. Before any release, independently validate security/transport, migration/rollback, multi-process storage coordination, true restart/lease/failover behavior, budget/rate/disk controls, performance/SLO at intended scale, and each enabled real connector's capability. No reference test, static review, configuration change or fixture mode establishes production readiness.
+
+The handoff is a source-level reference platform evolution and explicit remaining acceptance gates, not a promise that the full Spring platform or production goals are implemented or tested.

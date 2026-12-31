@@ -18,11 +18,13 @@
 - Maven 3.9.11 已准备；完整 Maven 依赖无法下载（云端网络策略拒绝 Maven Central），最后离线重试仍在依赖解析阶段失败。尚未运行完整 Java 17 编译、JUnit、Spring MVC、H2/PostgreSQL 集成与性能测试。测试代码存在不代表运行通过。
 - DOORS 转换器使用公开给项目的既有模板契约与自造非敏感样本；未接入真实 DOORS，未连接 AirEdge SDK。不得将 fixture 结果视为生产成功。
 
-## 必须继续完成的真实验收
+## R3 历史验收门（P5 已调整平台定位）
 
 1. 可访问项目依赖的 Java 17/Maven 环境：先运行 mvn test，再处理所有编译、单测和集成失败。确保 H2 与受控 PostgreSQL、模式迁移和回滚验证。
-2. 具备授权的 DOORS 9.6 非敏感测试模块与 DXL 环境：核对完整属性/关系/层级、不变快照与删除语义。当前原生 TSV 不能证明完整覆盖或关系身份，真实 adapter 及权威 v2 parser 未实现；OSLC 需随后独立对照。
-3. AirEdge InternalDataReceiver / DataObjectFramework 的实际 SDK、接口和受控测试环境：实际映射与权限、幂等、fencing、回执、恢复、取消、终态必须以真实接口验证。当前本地 fixture receiver 不是实际 SDK。
-4. 生产上线安全门：端点完整幂等、跨进程存储协调和生产迁移、全局预算与 SLO、故障注入、百万记录受控基准。没有真实证据前，不启用业务写入。
+2. 通用平台 P5：用普通 CSV/HTTP source + file/SQLite target 做独立通用验证，不绑定厂商 SDK。实际 Java Spring 的 v2 注册、可靠接收、历史冻结恢复、持久请求幂等、完整快照差分和目标隔离 checkpoint 必须完成。原生 DELTA 游标需要另外证明权威覆盖、tombstone 及物化 lineage。
+3. 可选厂商兼容：DOORS DXL/OSLC 和 AirEdge SDK 不再阻塞通用平台验收；需要时各自以经授权、非敏感样本独立验证，未验证不启用。历史 R3 设计中的指定厂商验收是历史背景，不是 P5 完成条件。
+4. 生产安全门：端点完整幂等、跨进程存储协调和生产迁移、全局预算与 SLO、故障注入、受控基准。没有真实证据前，不启用业务写入。
+
+**最新 P5 验收记录：** 见 [VALIDATION-P5.md](VALIDATION-P5.md)。同一通用参考 planner 已实测 CSV / 鉴权 HTTP 两种输入和原子文件 / SQLite HTTP 两种目标；目标独立 checkpoint、重放、实际终态 reopen、丢回复和文件故障恢复有独立参考测试。H/M 静态复审清零不等于实际应用验收。现有 Spring fixture 应用未接入 P5，精确基线 f29cd872955326e9ca0c0b1d45e7c3486457821b 的完整 JDK17/Maven、H2 和真实 PostgreSQL/JDBC 仍未验证。所有 P5 新增样本为普通合成库存，无厂商 SDK 或真实业务数据。
 
 参阅 README.md、EDA-V5-R3-design.md 与 doors-dxl-fixture.md。
