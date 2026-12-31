@@ -109,6 +109,28 @@ public class PipelineCenter {
         return jdbc.query(HEAD + " ORDER BY v.created_at DESC,p.id LIMIT ?", PipelineCenter::read, MAX_LIST_LIMIT).stream()
                 .filter(p -> choices.stream().anyMatch(c -> matches(p.route, c))).toList();
     }
+    public Optional<Pipeline> findByRoute(Token actor, Route route) {
+        requireReader(actor);
+        if (!actor.allows(route.source(), route.scope(), route.target())) return Optional.empty();
+        return jdbc.query(
+                HEAD + " WHERE p.engine=? AND p.source_id=? AND p.scope_key=? AND p.access_mode=? AND p.target_id=? ORDER BY v.created_at DESC,p.id LIMIT 1",
+                PipelineCenter::read,
+                route.engine(), route.source(), route.scope(), route.mode().name(), route.target()
+        ).stream().findFirst();
+    }
+    public Optional<Pipeline> findVisibleById(Token actor, String id) {
+        try {
+            return Optional.of(get(actor, id));
+        } catch (ResponseStatusException hiddenOrForbidden) {
+            return Optional.empty();
+        }
+    }
+    public boolean existsActivePipelineRecord(String id) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM eda_pipeline WHERE id=? AND active_revision IS NOT NULL",
+                Integer.class, id);
+        return count != null && count > 0;
+    }
     private boolean matches(Route r, Choice c) {
         return r.engine().equals(c.engine()) && r.mode() == c.mode() && r.source().equals(c.source())
                 && r.target().equals(c.target()) && (c.scope().equals("*") || r.scope().equals(c.scope()));
@@ -271,6 +293,14 @@ public class PipelineCenter {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "only initiating principal may resume");
         }
         var port = port(actor, p.route);
+        if (action == RecoveryAction.RESUME && run.result.nativeId() == null) {
+            if (!Objects.equals(p.active, run.version)) throw conflict();
+            String binding = jdbc.queryForObject("""
+                    SELECT binding_version FROM eda_pipeline_revision
+                    WHERE pipeline_id=? AND revision=? AND action='PUBLISHED'
+                    """, String.class, id, run.version);
+            port.verify(actor, p.route, binding);
+        }
         Result result = port.recover(actor, p.route, run.actor, engineKey(id, requestId),
                 run.result.nativeId(), run.result.sequence(), action);
         if (result == null) {

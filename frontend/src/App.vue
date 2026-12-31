@@ -1,17 +1,27 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import {
+  ArrowRightLeft,
+  Boxes,
   Cable,
   Compass,
+  Database,
   ExternalLink,
+  FolderSearch,
   Layers,
+  Link2,
   LogOut,
   Plus,
   RefreshCw,
   Workflow,
 } from 'lucide-vue-next';
 import { createSessionClient } from './api/client';
+import AssociationsView from './components/AssociationsView.vue';
+import DataBrowserView from './components/DataBrowserView.vue';
+import DataSourcesView from './components/DataSourcesView.vue';
 import LoginPanel from './components/LoginPanel.vue';
+import MappingsView from './components/MappingsView.vue';
+import ModelsView from './components/ModelsView.vue';
 import PipelineDetail from './components/PipelineDetail.vue';
 import PipelineModal from './components/PipelineModal.vue';
 import RoutesView from './components/RoutesView.vue';
@@ -26,6 +36,7 @@ import {
   type PlatformV2RunView,
   type RecoveryAction,
   type Revision,
+  type ScheduleView,
   type Workspace,
 } from './types';
 
@@ -35,8 +46,18 @@ const authenticated = ref(false);
 const authBusy = ref(false);
 const authError = ref('');
 
+type NavSection =
+  | 'pipelines'
+  | 'datasources'
+  | 'models'
+  | 'mappings'
+  | 'associations'
+  | 'browser'
+  | 'routes'
+  | 'roadmap';
+
 const workspace = ref<Workspace | null>(null);
-const navSection = ref<'pipelines' | 'routes' | 'roadmap'>('pipelines');
+const navSection = ref<NavSection>('pipelines');
 const searchQuery = ref('');
 const selectedId = ref<string | null>(null);
 
@@ -54,6 +75,9 @@ const pendingV2Runs = ref<PlatformV2RunView[] | null>(null);
 const selectedLineage = ref<LineageView | null>(null);
 const diagnosticsBusy = ref(false);
 const diagnosticsError = ref('');
+
+const currentSchedule = ref<ScheduleView | null>(null);
+const scheduleBusy = ref(false);
 
 const modalOpen = ref(false);
 const editingPipeline = ref<Pipeline | null>(null);
@@ -114,6 +138,7 @@ function clearDiagnostics() {
   pendingV2Runs.value = null;
   selectedLineage.value = null;
   diagnosticsError.value = '';
+  currentSchedule.value = null;
 }
 
 function resetState() {
@@ -413,6 +438,72 @@ async function handleLoadLineage(payload: { pipeline: Pipeline; runId: string; s
   }
 }
 
+async function handleLoadSchedule(pipeline: Pipeline) {
+  const epoch = sessionEpoch;
+  scheduleBusy.value = true;
+  try {
+    const env = await client.getSchedule(pipeline.id);
+    if (epoch !== sessionEpoch || selectedId.value !== pipeline.id) return;
+    currentSchedule.value = env.configured && env.schedule ? env.schedule : null;
+  } catch (err) {
+    if (epoch !== sessionEpoch || isAbort(err)) return;
+    banner.value = { kind: 'error', text: errorText(err) };
+  } finally {
+    if (epoch === sessionEpoch) {
+      scheduleBusy.value = false;
+    }
+  }
+}
+
+async function handleSaveSchedule(payload: {
+  pipeline: Pipeline;
+  enabled: boolean;
+  intervalSeconds: number;
+  maxLatenessSeconds: number;
+}) {
+  const epoch = sessionEpoch;
+  scheduleBusy.value = true;
+  banner.value = null;
+  try {
+    const saved = await client.configureSchedule(payload.pipeline.id, {
+      enabled: payload.enabled,
+      intervalSeconds: payload.intervalSeconds,
+      maxLatenessSeconds: payload.maxLatenessSeconds,
+    });
+    if (epoch !== sessionEpoch) return;
+    currentSchedule.value = saved;
+    banner.value = {
+      kind: 'ok',
+      text: saved.enabled
+        ? `已启用定时采集调度（每 ${saved.intervalSeconds} 秒执行一次）。`
+        : '已暂停该管道的定时采集调度。',
+    };
+  } catch (err) {
+    if (epoch !== sessionEpoch || isAbort(err)) return;
+    banner.value = { kind: 'error', text: errorText(err) };
+  } finally {
+    if (epoch === sessionEpoch) {
+      scheduleBusy.value = false;
+    }
+  }
+}
+
+async function handleAssembledPipeline(pipeline: Pipeline) {
+  navSection.value = 'pipelines';
+  await refreshWorkspace(pipeline.id);
+}
+
+const sectionTitles: Record<NavSection, string> = {
+  pipelines: '管道配置中心',
+  datasources: '外部数据源中心',
+  models: '标准业务模型中心',
+  mappings: '可视化字段映射与装配',
+  associations: '跨系统业务关联中心',
+  browser: '标准数据与关联浏览器',
+  routes: '授权路由与执行引擎',
+  roadmap: '架构分层与演进路线',
+};
+
 function statusPill(p: Pipeline): { label: string; cls: string } {
   if (p.active != null) return { label: `已发布 v${p.active}`, cls: 'badge-ok' };
   if (p.latest.action === 'DISABLED') return { label: '已停用', cls: 'badge-neutral' };
@@ -431,12 +522,65 @@ function statusPill(p: Pipeline): { label: string; cls: string } {
         </div>
         <div>
           <div class="sidebar-name">EDA 控制台</div>
-          <div class="sidebar-tag">Stage 1 · 统一控制面</div>
+          <div class="sidebar-tag">低代码集成与关联平台</div>
         </div>
       </div>
 
+      <div class="nav-section-label">低代码集成工作台</div>
+      <button
+        id="nav-datasources"
+        class="nav-btn"
+        :class="{ active: navSection === 'datasources' }"
+        type="button"
+        @click="navSection = 'datasources'"
+      >
+        <Database :size="16" />
+        <span>数据源中心</span>
+      </button>
+      <button
+        id="nav-models"
+        class="nav-btn"
+        :class="{ active: navSection === 'models' }"
+        type="button"
+        @click="navSection = 'models'"
+      >
+        <Boxes :size="16" />
+        <span>业务模型中心</span>
+      </button>
+      <button
+        id="nav-mappings"
+        class="nav-btn"
+        :class="{ active: navSection === 'mappings' }"
+        type="button"
+        @click="navSection = 'mappings'"
+      >
+        <ArrowRightLeft :size="16" />
+        <span>字段映射与装配</span>
+      </button>
+      <button
+        id="nav-associations"
+        class="nav-btn"
+        :class="{ active: navSection === 'associations' }"
+        type="button"
+        @click="navSection = 'associations'"
+      >
+        <Link2 :size="16" />
+        <span>跨系统业务关联</span>
+      </button>
+      <button
+        id="nav-browser"
+        class="nav-btn"
+        :class="{ active: navSection === 'browser' }"
+        type="button"
+        @click="navSection = 'browser'"
+      >
+        <FolderSearch :size="16" />
+        <span>关联数据浏览器</span>
+      </button>
+
       <div class="nav-section-label">核心控制面</div>
       <button
+        id="nav-pipelines"
         class="nav-btn"
         :class="{ active: navSection === 'pipelines' }"
         type="button"
@@ -447,6 +591,7 @@ function statusPill(p: Pipeline): { label: string; cls: string } {
         <span class="nav-count">{{ pipelines.length }}</span>
       </button>
       <button
+        id="nav-routes"
         class="nav-btn"
         :class="{ active: navSection === 'routes' }"
         type="button"
@@ -483,16 +628,8 @@ function statusPill(p: Pipeline): { label: string; cls: string } {
     <div class="workspace-area">
       <header class="topbar">
         <div class="topbar-title-group">
-          <h1>
-            {{
-              navSection === 'pipelines'
-                ? '管道配置中心'
-                : navSection === 'routes'
-                  ? '授权路由与执行引擎'
-                  : '架构分层与演进路线'
-            }}
-          </h1>
-          <p>统一管理新旧执行引擎的配置草稿、版本发布与幂等执行，底层检查点与账本严格隔离。</p>
+          <h1>{{ sectionTitles[navSection] }}</h1>
+          <p>统一管理异构系统接入、无代码模型映射、跨系统业务关联、定时调度与标准数据查询服务。</p>
         </div>
         <div class="topbar-actions">
           <div class="role-list" aria-label="当前会话角色">
@@ -615,6 +752,8 @@ function statusPill(p: Pipeline): { label: string; cls: string } {
                 :selected-lineage="selectedLineage"
                 :diagnostics-busy="diagnosticsBusy"
                 :diagnostics-error="diagnosticsError"
+                :schedule="currentSchedule"
+                :schedule-busy="scheduleBusy"
                 @edit="openEditModal"
                 @publish="handlePublish"
                 @disable="handleDisable"
@@ -624,6 +763,8 @@ function statusPill(p: Pipeline): { label: string; cls: string } {
                 @refresh="selectPipeline(selectedPipeline.id)"
                 @load-diagnostics="handleLoadDiagnostics"
                 @load-lineage="handleLoadLineage"
+                @load-schedule="handleLoadSchedule"
+                @save-schedule="handleSaveSchedule"
               />
               <div v-else class="panel">
                 <div class="empty-state">
@@ -635,6 +776,41 @@ function statusPill(p: Pipeline): { label: string; cls: string } {
             </section>
           </div>
         </template>
+
+        <DataSourcesView
+          v-else-if="navSection === 'datasources'"
+          :client="client"
+          :roles="roles"
+          @notify="(n) => (banner = n)"
+        />
+
+        <ModelsView
+          v-else-if="navSection === 'models'"
+          :client="client"
+          :roles="roles"
+          @notify="(n) => (banner = n)"
+        />
+
+        <MappingsView
+          v-else-if="navSection === 'mappings'"
+          :client="client"
+          :roles="roles"
+          @notify="(n) => (banner = n)"
+          @assembled="handleAssembledPipeline"
+        />
+
+        <AssociationsView
+          v-else-if="navSection === 'associations'"
+          :client="client"
+          :roles="roles"
+          @notify="(n) => (banner = n)"
+        />
+
+        <DataBrowserView
+          v-else-if="navSection === 'browser'"
+          :client="client"
+          @notify="(n) => (banner = n)"
+        />
 
         <RoutesView
           v-else-if="navSection === 'routes'"

@@ -10,7 +10,7 @@ import java.util.Set;
 
 @RestController
 @RequestMapping("/api/control")
-@ConditionalOnExpression("${eda.control.enabled:false} or ${eda.fixture-mode:false} or (${eda.platform-v2.enabled:false} and ${eda.platform-v2.managed-registry:false})")
+@ConditionalOnExpression("${eda.control.enabled:false} or ${eda.mvp.enabled:false} or ${eda.fixture-mode:false} or (${eda.platform-v2.enabled:false} and ${eda.platform-v2.managed-registry:false})")
 public class ControlController {
     private final PipelineCenter center;
     public ControlController(PipelineCenter center) { this.center = center; }

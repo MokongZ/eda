@@ -83,7 +83,7 @@ class ControlIntegrationTest {
 
     @Test void defaultDisabledFilterRejectsConsoleShell() throws Exception {
         var filter = new ApiAuthenticationFilter(
-                new ApiSecurityProperties(false, List.of()), new MockEnvironment(), false, false, false, false);
+                new ApiSecurityProperties(false, List.of()), new MockEnvironment(), false, false, false, false, false);
         var req = new MockHttpServletRequest("GET", "/console/index.html");
         req.setSecure(true);
         var res = new MockHttpServletResponse();
@@ -106,5 +106,8 @@ class ControlIntegrationTest {
             mvc.perform(get("/console/app.js")).andExpect(status().isOk());
             mvc.perform(get("/console/app.css")).andExpect(status().isOk());
         }
+        // Default-closed verification: eda.mvp.enabled=false disables Stage 2 controllers by default
+        mvc.perform(get("/api/mvp/datasources")).andExpect(status().isNotFound());
+        mvc.perform(get("/api/data/models")).andExpect(status().isNotFound());
     }
 }

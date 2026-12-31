@@ -34,6 +34,13 @@ eda:
   fixture-mode: ${EDA_FIXTURE_MODE:false}
   control:
     enabled: false
+  mvp:
+    enabled: false
+    allow-plain-loopback-http: false
+    scheduler-enabled: false
+    scheduler-poll-ms: 5000
+    allowed-endpoints: []
+    credentials: {}
   platform-v2:
     enabled: false
     managed-registry: false

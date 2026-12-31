@@ -61,7 +61,13 @@ def verify(pg, mvn, driver, maven_args, live_browser=False, npx_bin=None):
                 test = 6 if stage == 6 else 7
                 for n in (6, 7, 9):
                     env[f"EDA_P{n}_HTTP_ACCEPTANCE"] = str(n in (test, stage)).lower()
+                env["EDA_STAGE2_PG_ACCEPTANCE"] = "false"
                 run(mvn, *maven_args, "test", f"-Dtest=PlatformP{test}HttpAcceptanceTest")
+            fresh("stage2mvp")
+            for n in (6, 7, 9):
+                env[f"EDA_P{n}_HTTP_ACCEPTANCE"] = "false"
+            env["EDA_STAGE2_PG_ACCEPTANCE"] = "true"
+            run(mvn, *maven_args, "test", "-Dtest=Stage2MvpPgAcceptanceTest")
             classes = root / "classes"
             classes.mkdir()
             source = ROOT / "src/main/java/com/eda"

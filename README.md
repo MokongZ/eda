@@ -10,7 +10,9 @@ Design baseline: [EDA V5 R3 design](https://chatgpt.com/space/page_48cd944eb3c88
 
 **Latest P6–P13 productization checkpoint:** [scope, implementation, guarded local verification and open acceptance gates](docs/EDA-V5-P7-P13-CHECKPOINT.md). Default-disabled managed registry, metadata and mapping services, reference UI, pure association/task/quality modules. Real full Java17/Maven, PostgreSQL, browser and remaining end-to-end productization gates are not verified. Do not treat this as production release.
 
-**Stage 1 architecture realignment (unified control plane & Vue 3 console):** see [Stage 1 architecture specification](docs/STAGE-1-ARCHITECTURE.md) and [Gate 13 local hardening & PG verification](docs/GATE-13-HARDENING.md). Introduces `/api/control/**` (`PipelineCenter`), `ExecutionPort` unifying `drop` and `platform-v2` while preserving checkpoint isolation, and the Vue 3 + TypeScript console (`frontend/` → `/console/index.html`) under strict CSP. Production remains disabled until Stage 2+ connectors, governance and operational gates complete.
+**Stage 1 architecture realignment (unified control plane & Vue 3 console):** see [Stage 1 architecture specification](docs/STAGE-1-ARCHITECTURE.md) and [Gate 13 local hardening & PG verification](docs/GATE-13-HARDENING.md). Introduces `/api/control/**` (`PipelineCenter`), `ExecutionPort` unifying `drop` and `platform-v2` while preserving checkpoint isolation, and the Vue 3 + TypeScript console (`frontend/` → `/console/index.html`) under strict CSP.
+
+**Stage 2 no-code ERP + PLM MVP:** see [Stage 2 MVP specification](docs/STAGE-2-MVP.md). Adds opt-in (`eda.mvp.enabled=true`) allowlisted `POSTGRES_JDBC` and `REST_JSON` connectors, live connection testing, metadata discovery, visual business models and field mapping (`LowCodeMappingV1` with dictionary/constants), canonical record storage, cross-system `BusinessAssociation` materialization, `BusinessTaskOccurrence`-backed interval scheduling, and dual-scope-authorized `/api/data/**` query APIs. Production remains disabled by default until Stage 3–5 enterprise gates complete.
 
 ## Architecture and semantics
 

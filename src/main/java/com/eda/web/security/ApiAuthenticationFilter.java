@@ -32,9 +32,10 @@ public final class ApiAuthenticationFilter extends OncePerRequestFilter {
                                    @Value("${eda.fixture-mode:false}") boolean fixtureMode,
                                    @Value("${eda.platform-v2.enabled:false}") boolean platformEnabled,
                                    @Value("${eda.platform-v2.managed-registry:false}") boolean managedRegistry,
-                                   @Value("${eda.control.enabled:false}") boolean controlEnabled) {
+                                   @Value("${eda.control.enabled:false}") boolean controlEnabled,
+                                   @Value("${eda.mvp.enabled:false}") boolean mvpEnabled) {
         this.security=security;this.fixtureMode=fixtureMode;this.managedShell=platformEnabled&&managedRegistry;
-        this.controlShell=controlEnabled||fixtureMode||this.managedShell;
+        this.controlShell=controlEnabled||fixtureMode||this.managedShell||mvpEnabled;
         this.testBypass=fixtureMode&&security.allowTestFixture()&&env.acceptsProfiles(Profiles.of("test"));
         var digests=new HashSet<String>();
         for(var token:security.tokens())if(!digests.add(token.sha256()))throw new IllegalArgumentException("duplicate token digest");

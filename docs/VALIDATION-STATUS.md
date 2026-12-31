@@ -42,3 +42,7 @@
 ## 第一阶段架构重整（2026-12-31）
 
 见 [第一阶段产品架构重整规格说明](STAGE-1-ARCHITECTURE.md)：完成统一配置中心（`/api/control/**`）、新旧执行引擎统一入口（`ExecutionPort`：`drop` + `platform-v2`）、Vue 3 + TypeScript 控制台（`frontend/` → `/console/index.html`）与本机 PostgreSQL 17 + Playwright 回归验证。生产默认关闭状态保持不变。
+
+## 第二阶段无代码业务闭环 MVP（2026-12-31）
+
+见 [第二阶段 MVP 规格与验收说明](STAGE-2-MVP.md)：完成受控 PostgreSQL JDBC / REST JSON 动态数据源、连接测试、元数据发现、业务模型与可视化字段映射、标准数据层落盘、跨系统业务关联物化、定时调度去重、开放数据查询服务（`/api/data/**`）以及真实 Chrome + Spring Boot + PostgreSQL 17 全流程无代码闭环验收。生产默认关闭状态保持不变。

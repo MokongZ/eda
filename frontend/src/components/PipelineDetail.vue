@@ -21,6 +21,7 @@ import type {
   RecoveryAction,
   Revision,
   Role,
+  ScheduleView,
 } from '../types';
 
 const props = defineProps<{
@@ -36,6 +37,8 @@ const props = defineProps<{
   selectedLineage: LineageView | null;
   diagnosticsBusy: boolean;
   diagnosticsError: string;
+  schedule?: ScheduleView | null;
+  scheduleBusy?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -48,9 +51,17 @@ const emit = defineEmits<{
   (e: 'refresh'): void;
   (e: 'load-diagnostics', pipeline: Pipeline): void;
   (e: 'load-lineage', payload: { pipeline: Pipeline; runId: string; sequence: number }): void;
+  (e: 'load-schedule', pipeline: Pipeline): void;
+  (
+    e: 'save-schedule',
+    payload: { pipeline: Pipeline; enabled: boolean; intervalSeconds: number; maxLatenessSeconds: number },
+  ): void;
 }>();
 
-const activeTab = ref<'runs' | 'history' | 'diagnostics'>('runs');
+const activeTab = ref<'runs' | 'history' | 'schedule' | 'diagnostics'>('runs');
+const schedEnabled = ref(true);
+const schedInterval = ref(300);
+const schedLateness = ref(300);
 const confirmDisable = ref(false);
 const confirmAbortRunId = ref<string | null>(null);
 
@@ -81,7 +92,39 @@ const isOperator = computed(() => props.roles.includes('OPERATOR'));
 const isObserver = computed(() => props.roles.includes('OBSERVER'));
 const canRun = computed(() => props.roles.includes('INGESTOR') && isOperator.value);
 const isV2 = computed(() => props.pipeline.route.engine === 'platform-v2');
+const isMvp = computed(() => props.pipeline.route.engine === 'mvp-v1');
 const canViewDiagnostics = computed(() => isV2.value && isObserver.value);
+const canConfigureSchedule = computed(() => isSourceAdmin.value && canRun.value);
+
+watch(
+  () => props.schedule,
+  (s) => {
+    if (s) {
+      schedEnabled.value = s.enabled;
+      schedInterval.value = s.intervalSeconds;
+      schedLateness.value = s.maxLatenessSeconds;
+    } else {
+      schedEnabled.value = true;
+      schedInterval.value = 300;
+      schedLateness.value = 300;
+    }
+  },
+  { immediate: true },
+);
+
+function openScheduleTab() {
+  activeTab.value = 'schedule';
+  emit('load-schedule', props.pipeline);
+}
+
+function submitSchedule() {
+  emit('save-schedule', {
+    pipeline: props.pipeline,
+    enabled: schedEnabled.value,
+    intervalSeconds: Number(schedInterval.value),
+    maxLatenessSeconds: Number(schedLateness.value),
+  });
+}
 
 const canPublish = computed(() => isSourceAdmin.value && props.pipeline.latest.action === 'DRAFT');
 const canDisable = computed(() => isSourceAdmin.value && props.pipeline.active != null);
@@ -236,8 +279,14 @@ function triggerRecover(requestId: string, action: RecoveryAction) {
         <div>
           <div class="meta-item-label">执行引擎</div>
           <div class="meta-item-value">
-            <span class="badge" :class="isV2 ? 'badge-brand' : 'badge-neutral'">
-              {{ isV2 ? 'platform-v2（可靠账本引擎）' : `${pipeline.route.engine}（本地离线引擎）` }}
+            <span class="badge" :class="isV2 || isMvp ? 'badge-brand' : 'badge-neutral'">
+              {{
+                isV2
+                  ? 'platform-v2（可靠账本引擎）'
+                  : isMvp
+                    ? 'mvp-v1（标准模型集成引擎）'
+                    : `${pipeline.route.engine}（本地离线引擎）`
+              }}
             </span>
           </div>
         </div>
@@ -309,6 +358,18 @@ function triggerRecover(requestId: string, action: RecoveryAction) {
       >
         <GitBranch :size="14" />
         版本历史（{{ history.length }}）
+      </button>
+      <button
+        v-if="isMvp"
+        class="tab-btn"
+        :class="{ active: activeTab === 'schedule' }"
+        type="button"
+        role="tab"
+        :aria-selected="activeTab === 'schedule'"
+        @click="openScheduleTab"
+      >
+        <Clock :size="14" />
+        定时采集调度
       </button>
       <button
         v-if="canViewDiagnostics"
@@ -486,6 +547,65 @@ function triggerRecover(requestId: string, action: RecoveryAction) {
             </tbody>
           </table>
         </div>
+      </div>
+
+      <div v-else-if="activeTab === 'schedule'" class="stack-md">
+        <div v-if="schedule" class="meta-grid">
+          <div>
+            <div class="meta-item-label">当前调度状态</div>
+            <div class="meta-item-value">
+              <span class="badge" :class="schedule.enabled ? 'badge-ok' : 'badge-neutral'">
+                {{ schedule.enabled ? '已启用定时执行' : '已暂停' }}
+              </span>
+            </div>
+          </div>
+          <div>
+            <div class="meta-item-label">执行周期</div>
+            <div class="meta-item-value">每 {{ schedule.intervalSeconds }} 秒</div>
+          </div>
+          <div>
+            <div class="meta-item-label">授权执行主体</div>
+            <div class="meta-item-value mono">{{ schedule.serviceActor }}</div>
+          </div>
+          <div>
+            <div class="meta-item-label">最近触发状态</div>
+            <div class="meta-item-value">{{ schedule.lastStatus ?? '尚未到触发窗口' }}</div>
+          </div>
+        </div>
+        <p v-else class="field-hint">当前管道尚未配置定时采集策略。</p>
+
+        <form v-if="canConfigureSchedule" class="stack-sm" @submit.prevent="submitSchedule">
+          <div class="meta-grid">
+            <div class="field">
+              <label class="field-label" for="sched-interval">采集执行周期</label>
+              <select id="sched-interval" v-model.number="schedInterval" class="select" :disabled="scheduleBusy">
+                <option :value="60">每 1 分钟（60 秒）</option>
+                <option :value="300">每 5 分钟（300 秒）</option>
+                <option :value="900">每 15 分钟（900 秒）</option>
+                <option :value="3600">每 1 小时（3600 秒）</option>
+                <option :value="86400">每 24 小时（86400 秒）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="field-label" for="sched-enabled">启用开关</label>
+              <select id="sched-enabled" v-model="schedEnabled" class="select" :disabled="scheduleBusy">
+                <option :value="true">启用定时触发</option>
+                <option :value="false">暂停定时触发</option>
+              </select>
+            </div>
+          </div>
+          <div class="action-row">
+            <button
+              id="btn-save-schedule"
+              class="btn btn-primary btn-sm"
+              type="submit"
+              :disabled="scheduleBusy || (schedEnabled && !hasActiveVersion)"
+            >
+              {{ scheduleBusy ? '保存中...' : '保存定时调度策略' }}
+            </button>
+            <span class="field-hint">基于稳定 UTC 发生标识持久化去重，重启或重复轮询不会二次执行同一窗口。</span>
+          </div>
+        </form>
       </div>
 
       <div v-else-if="activeTab === 'diagnostics'" class="stack-md">
